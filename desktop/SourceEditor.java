@@ -78,7 +78,17 @@ final class SourceEditor extends JPanel {
         doc.addUndoableEditListener(e->{if(!styling)undo.addEdit(e.getEdit());});
         doc.addDocumentListener(new DocumentListener(){
             public void insertUpdate(DocumentEvent e){changed();}public void removeUpdate(DocumentEvent e){changed();}
-            public void changedUpdate(DocumentEvent e){} void changed(){dirty=true;timer.restart();}
+            public void changedUpdate(DocumentEvent e){}
+            void changed(){
+                dirty=true;
+                if(doc.getLength()==0){
+                    symbols.clear();
+                    insight.symbols.clear();
+                    suggestions.setVisible(false);
+                    clearExecution();
+                }
+                timer.restart();
+            }
         });
         text.addCaretListener(e->{gutter.repaint();update.run();});
         key("meta C",text::copy);key("meta X",text::cut);key("meta V",text::paste);key("meta A",text::selectAll);
@@ -142,7 +152,11 @@ final class SourceEditor extends JPanel {
     }
     void clearExecution(){if(execution!=null)text.getHighlighter().removeHighlight(execution);execution=null;}
     void stopped(int line){
-        clearExecution();jump(line,1);Element row=doc.getDefaultRootElement().getElement(line()-1);
+        clearExecution();
+        Element lines=doc.getDefaultRootElement();
+        if(doc.getLength()==0 || line<1 || line>lines.getElementCount())return;
+        jump(line,1);
+        Element row=lines.getElement(line-1);
         try{execution=text.getHighlighter().addHighlight(row.getStartOffset(),Math.min(doc.getLength(),row.getEndOffset()),
                 new DefaultHighlighter.DefaultHighlightPainter(StudioTheme.c(0x30574e)));}catch(BadLocationException ignored){}
     }

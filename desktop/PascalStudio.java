@@ -87,7 +87,7 @@ public final class PascalStudio extends StudioTheme {
         bind(tree,"ENTER",this::treeOpen);
         side.add(new JScrollPane(tree));outline.setToolTipText("Navigate to a declaration");
         outline.setMaximumRowCount(18);outline.addActionListener(e->{SourceEditor ed=editor();
-            if(!updating&&ed!=null){Integer at=ed.symbols.get(outline.getSelectedItem());if(at!=null){ed.text.setCaretPosition(at);ed.text.requestFocusInWindow();}}});
+            if(!updating&&ed!=null){Integer at=ed.symbols.get(outline.getSelectedItem());if(at!=null&&at<ed.doc.getLength()){ed.text.setCaretPosition(at);ed.text.requestFocusInWindow();}}});
         JPanel outlineBox=panel(new BorderLayout(0,6),PANEL);outlineBox.setBorder(pad(12,10));
         outlineBox.add(label("File Structure",DIM,11),BorderLayout.NORTH);outlineBox.add(outline);side.add(outlineBox,BorderLayout.SOUTH);
         JPanel console=panel(new BorderLayout(0,1),LINE);
