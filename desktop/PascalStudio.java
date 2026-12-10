@@ -1,0 +1,245 @@
+import java.awt.*;
+import java.awt.event.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.List;
+import java.util.regex.*;
+import java.util.stream.Stream;
+import javax.swing.*;
+import javax.swing.event.*;
+import javax.swing.plaf.basic.BasicTabbedPaneUI;
+import javax.swing.tree.*;
+
+public final class PascalStudio extends StudioTheme {
+    Path folder;
+    final JTabbedPane files=tabs(), tools=tabs();
+    final JPanel side=panel(new BorderLayout(),PANEL);
+    final JLabel project=label("",INK,14), position=label("",DIM,11), state=label("Готово",MINT,11);
+    final JTree tree=new JTree();
+    final JComboBox<String> outline=new JComboBox<>();
+    final JTextArea terminal=new JTextArea();
+    final JTextField input=new JTextField();
+    final DefaultListModel<Problem> problems=new DefaultListModel<>();
+    final JList<Problem> problemList=new JList<>(problems);
+    final List<JButton> debugButtons=new ArrayList<>();
+    final JButton run=button("Пуск","run","Собрать и запустить · F5",true,()->launch(false));
+    final JButton debug=button("","debug","Начать отладку · F6",false,()->launch(true));
+    final JButton stop=button("","stop","Остановить процесс",false,()->{interrupted=true;send("stop");});
+    final JSplitPane horizontal,vertical;
+    SourceEditor target;
+    Process session;
+    PrintWriter control;
+    boolean paused,debugging,updating;
+    String partial="";
+    Integer exitCode;
+    boolean interrupted;
+    final List<String> navigation=new ArrayList<>();
+    static final Pattern DIAGNOSTIC=Pattern.compile("^(.+?)\\((\\d+),(\\d+)\\)\\s+(Error|Fatal|Warning|Note):\\s*(.*)",Pattern.CASE_INSENSITIVE);
+    record Problem(Path file,int line,int column,String message){
+        public String toString(){return file.getFileName()+"  ·  "+line+":"+column+"     "+message;}
+    }
+    static boolean pascal(Path p){return p.getFileName().toString().matches("(?i).*\\.(pas|pp|lpr|inc)");}
+    static JTabbedPane tabs(){
+        JTabbedPane t=new JTabbedPane();t.setFont(ui(12,false));t.setForeground(INK);t.setBackground(PANEL);
+        t.setUI(new BasicTabbedPaneUI(){
+            protected void installDefaults(){super.installDefaults();tabInsets=new Insets(8,12,8,12);
+                contentBorderInsets=new Insets(1,0,0,0);tabAreaInsets=new Insets(0,0,0,0);selectedTabPadInsets=new Insets(0,0,0,0);}
+            protected void paintTabBackground(Graphics g,int p,int i,int x,int y,int w,int h,boolean selected){
+                g.setColor(selected?BG:PANEL);g.fillRect(x,y,w,h);}
+            protected void paintTabBorder(Graphics g,int p,int i,int x,int y,int w,int h,boolean selected){
+                if(selected){g.setColor(MINT);g.fillRect(x+8,y+h-2,w-16,2);}}
+            protected void paintContentBorder(Graphics g,int p,int i){}
+        });return t;
+    }
+    PascalStudio(Path initial){
+        super("Pascal Studio");folder=initial.getParent();
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);setMinimumSize(new Dimension(690,460));setSize(1180,780);
+        JPanel shell=panel(new BorderLayout(0,1),LINE);setContentPane(shell);
+        JPanel header=panel(new BorderLayout(),PANEL);header.setBorder(pad(9,12));shell.add(header,BorderLayout.NORTH);
+        JPanel identity=row(PANEL);JLabel mark=label("  Pascal Studio",INK,16);mark.setFont(ui(16,true));mark.setIcon(icon("brand",MINT));identity.add(mark);
+        identity.add(label("   /   ",DIM,15));identity.add(project);header.add(identity,BorderLayout.WEST);
+        JPanel actions=row(PANEL);actions.add(button("","search","Быстрый переход · ⌘P",false,this::quickOpen));
+        actions.add(button("","save","Сохранить · ⌘S",false,()->save(editor())));actions.add(run);actions.add(debug);actions.add(stop);
+        header.add(actions,BorderLayout.EAST);
+        JPanel sideHead=row(PANEL);sideHead.setBorder(pad(5,6));sideHead.add(label("Проект",INK,14));
+        sideHead.add(button("","folder","Открыть папку",false,this::chooseFolder));
+        sideHead.add(button("","plus","Новый файл · ⌘N",false,()->addEditor(null,"program Main;\nbegin\n  WriteLn('Hello');\nend.\n")));
+        side.add(sideHead,BorderLayout.NORTH);tree.setRowHeight(29);tree.setRootVisible(true);tree.setShowsRootHandles(true);
+        tree.setCellRenderer(new DefaultTreeCellRenderer(){
+            public Component getTreeCellRendererComponent(JTree t,Object node,boolean sel,boolean exp,boolean leaf,int row,boolean focus){
+                super.getTreeCellRendererComponent(t,node,sel,exp,leaf,row,focus);
+                Object obj=((DefaultMutableTreeNode)node).getUserObject();if(obj instanceof Path p){
+                    setText(p.getFileName()==null?p.toString():p.getFileName().toString());boolean dir=Files.isDirectory(p);
+                    setIcon(icon(dir?"folder":"file",dir?GOLD:MINT));}
+                setFont(ui(12,false));return this;
+            }});
+        tree.addTreeWillExpandListener(new TreeWillExpandListener(){
+            public void treeWillCollapse(TreeExpansionEvent e){}public void treeWillExpand(TreeExpansionEvent e){populate((DefaultMutableTreeNode)e.getPath().getLastPathComponent());}});
+        tree.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){if(e.getClickCount()==2)treeOpen();}});
+        bind(tree,"ENTER",this::treeOpen);
+        side.add(new JScrollPane(tree));outline.setToolTipText("Перейти к объявлению в текущем файле");
+        outline.setMaximumRowCount(18);outline.addActionListener(e->{SourceEditor ed=editor();
+            if(!updating&&ed!=null){Integer at=ed.symbols.get(outline.getSelectedItem());if(at!=null){ed.text.setCaretPosition(at);ed.text.requestFocusInWindow();}}});
+        JPanel outlineBox=panel(new BorderLayout(0,6),PANEL);outlineBox.setBorder(pad(12,10));
+        outlineBox.add(label("Структура файла",DIM,11),BorderLayout.NORTH);outlineBox.add(outline);side.add(outlineBox,BorderLayout.SOUTH);
+        JPanel console=panel(new BorderLayout(0,1),LINE);
+        JPanel commands=row(PANEL);commands.setBorder(pad(4,8));
+        String[][] controls={{"Продолжить","continue"},{"Шаг","next"},{"Войти","step"},{"Переменные","frame variable"},{"Стек","bt"}};
+        for(String[] pair:controls){JButton b=button(pair[0],null,pair[0],false,()->{
+            if(List.of("continue","next","step").contains(pair[1])){paused=false;target.clearExecution();updateControls();}
+            sendInput(pair[1]);});debugButtons.add(b);commands.add(b);}
+        console.add(commands,BorderLayout.NORTH);terminal.setEditable(false);terminal.setFont(mono(12));terminal.setBackground(BG);
+        terminal.setForeground(INK);terminal.setMargin(new Insets(9,12,9,12));terminal.setText("F5   Запустить текущую программу\nF6   Начать отладку");
+        console.add(new JScrollPane(terminal));JPanel stdin=panel(new BorderLayout(8,0),PANEL);stdin.setBorder(pad(6,12));
+        stdin.add(label("Ввод ›",MINT,12),BorderLayout.WEST);input.setBorder(pad(4,6));input.setForeground(INK);
+        input.getAccessibleContext().setAccessibleName("Ввод программы или команда LLDB");
+        input.addActionListener(e->{sendInput(input.getText());input.setText("");});stdin.add(input);console.add(stdin,BorderLayout.SOUTH);
+        tools.addTab("Консоль",icon("console",MINT),console);problemList.setFont(ui(13,false));problemList.setFixedCellHeight(30);
+        problemList.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){if(e.getClickCount()==2)openProblem();}});
+        bind(problemList,"ENTER",this::openProblem);tools.addTab("Диагностика",new JScrollPane(problemList));
+        files.addChangeListener(e->refresh());vertical=split(JSplitPane.VERTICAL_SPLIT,files,tools,.75);
+        horizontal=split(JSplitPane.HORIZONTAL_SPLIT,side,vertical,0);horizontal.setDividerLocation(230);shell.add(horizontal);
+        JPanel footer=panel(new BorderLayout(),PANEL);footer.setBorder(pad(5,14));footer.add(state,BorderLayout.WEST);
+        footer.add(position,BorderLayout.EAST);shell.add(footer,BorderLayout.SOUTH);
+        menus();reload();open(initial);updateControls();
+        addWindowListener(new WindowAdapter(){public void windowClosing(WindowEvent e){
+            for(int i=0;i<files.getTabCount();i++){SourceEditor ed=(SourceEditor)files.getComponentAt(i);if(!confirm(ed))return;}
+            if(session!=null)send("stop");dispose();}});
+        setLocationRelativeTo(null);SwingUtilities.invokeLater(()->vertical.setDividerLocation(.70));
+    }
+    static JPanel row(Color c){return panel(new FlowLayout(FlowLayout.LEFT,5,0),c);}
+    static JSplitPane split(int direction,Component a,Component b,double weight){
+        JSplitPane s=new JSplitPane(direction,a,b);s.setDividerSize(4);s.setResizeWeight(weight);s.setContinuousLayout(true);s.setBackground(LINE);
+        s.setUI(new javax.swing.plaf.basic.BasicSplitPaneUI(){
+            public javax.swing.plaf.basic.BasicSplitPaneDivider createDefaultDivider(){
+                return new javax.swing.plaf.basic.BasicSplitPaneDivider(this){
+                    public void paint(Graphics g){g.setColor(LINE);g.fillRect(0,0,getWidth(),getHeight());}
+                };
+            }
+        });return s;}
+    void menus(){
+        JMenuBar bar=new JMenuBar();setJMenuBar(bar);JMenu file=new JMenu("Файл"),nav=new JMenu("Навигация"),exec=new JMenu("Выполнение");
+        bar.add(file);bar.add(nav);bar.add(exec);
+        menu(file,"Открыть проект…","meta O",this::chooseFolder);menu(file,"Новый файл","meta N",()->addEditor(null,"program Main;\nbegin\nend.\n"));
+        menu(file,"Сохранить","meta S",()->save(editor()));menu(file,"Закрыть вкладку","meta W",()->{SourceEditor ed=editor();if(ed!=null&&confirm(ed))files.remove(ed);});
+        menu(nav,"Быстрый переход…","meta P",this::quickOpen);menu(nav,"Найти в файле…","meta F",this::find);
+        menu(nav,"Перейти к строке…","meta L",()->{SourceEditor ed=editor();if(ed!=null){String n=JOptionPane.showInputDialog(this,"Номер строки");try{ed.jump(Integer.parseInt(n),1);}catch(NumberFormatException ignored){}}});
+        menu(nav,"Показать / скрыть проект","meta 1",()->{side.setVisible(!side.isVisible());horizontal.setDividerLocation(side.isVisible()?220:0);});
+        menu(exec,"Запустить","F5",()->launch(false));menu(exec,"Отладка","F6",()->launch(true));
+    }
+    void menu(JMenu menu,String title,String key,Runnable action){JMenuItem item=menu.add(title);item.setAccelerator(KeyStroke.getKeyStroke(key));item.addActionListener(e->action.run());}
+    static void bind(JComponent c,String key,Runnable fn){c.getInputMap().put(KeyStroke.getKeyStroke(key),key);
+        c.getActionMap().put(key,new AbstractAction(){public void actionPerformed(ActionEvent e){fn.run();}});}
+    SourceEditor editor(){return (SourceEditor)files.getSelectedComponent();}
+    void refresh(){
+        SourceEditor ed=editor();if(ed==null){position.setText("");outline.removeAllItems();updateControls();return;}
+        int index=files.indexOfComponent(ed);files.setTitleAt(index,ed.name()+(ed.dirty?"  •":""));
+        position.setText("Строка "+ed.line()+"     /     UTF-8     /     Free Pascal");
+        List<String> names=new ArrayList<>(ed.symbols.keySet());
+        if(!names.equals(navigation)||outline.getItemCount()!=names.size()){
+            updating=true;outline.removeAllItems();names.forEach(outline::addItem);navigation.clear();navigation.addAll(names);updating=false;}
+        updateControls();
+    }
+    void updateControls(){
+        run.setEnabled(session==null&&editor()!=null);debug.setEnabled(run.isEnabled());stop.setEnabled(session!=null);
+        for(JButton b:debugButtons){b.setVisible(debugging);b.setEnabled(paused);}
+        input.setEnabled(session!=null);
+    }
+    void addEditor(Path p,String s){SourceEditor ed=new SourceEditor(p,s,this::refresh);files.addTab(ed.name(),icon("file",MINT),ed);
+        files.setSelectedComponent(ed);ed.text.requestFocusInWindow();refresh();}
+    void open(Path p){p=p.toAbsolutePath().normalize();for(int i=0;i<files.getTabCount();i++){
+        if(p.equals(((SourceEditor)files.getComponentAt(i)).path)){files.setSelectedIndex(i);return;}}
+        try{String s=Files.readString(p);addEditor(p,s.startsWith("\uFEFF")?s.substring(1):s);}
+        catch(IOException e){error(e);}}
+    boolean save(SourceEditor ed){if(ed==null)return false;Path p=ed.path;
+        if(p==null){FileDialog d=new FileDialog(this,"Сохранить Pascal-файл",FileDialog.SAVE);d.setDirectory(folder.toString());d.setFile("main.pas");d.setVisible(true);
+            if(d.getFile()==null)return false;p=Path.of(d.getDirectory(),d.getFile());}
+        try{if(ed.dirty||ed.path==null)Files.writeString(p,ed.source());boolean fresh=ed.path==null;ed.path=p;ed.dirty=false;
+            if(fresh)reload();refresh();return true;}catch(IOException e){error(e);return false;}}
+    boolean confirm(SourceEditor ed){if(!ed.dirty)return true;int n=JOptionPane.showConfirmDialog(this,"Сохранить изменения в "+ed.name()+"?","Редактор",JOptionPane.YES_NO_CANCEL_OPTION);
+        return n==JOptionPane.NO_OPTION||(n==JOptionPane.YES_OPTION&&save(ed));}
+    void error(Exception e){JOptionPane.showMessageDialog(this,e.getMessage(),"Ошибка",JOptionPane.ERROR_MESSAGE);}
+    void chooseFolder(){JFileChooser chooser=new JFileChooser(folder.toFile());chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        if(chooser.showOpenDialog(this)==JFileChooser.APPROVE_OPTION){folder=chooser.getSelectedFile().toPath();reload();}}
+    void reload(){project.setText(folder.getFileName()==null?folder.toString():folder.getFileName().toString());DefaultMutableTreeNode root=new DefaultMutableTreeNode(folder);
+        populate(root);tree.setModel(new DefaultTreeModel(root));tree.expandRow(0);}
+    void populate(DefaultMutableTreeNode node){if(!(node.getUserObject() instanceof Path dir)||!Files.isDirectory(dir))return;
+        if(node.getChildCount()>0 && ((DefaultMutableTreeNode)node.getChildAt(0)).getUserObject() instanceof Path)return;
+        node.removeAllChildren();try(Stream<Path> entries=Files.list(dir)){
+            entries.filter(p->!p.getFileName().toString().startsWith(".")&&!Files.isSymbolicLink(p)&&(Files.isDirectory(p)||pascal(p)))
+            .sorted(Comparator.comparing((Path p)->!Files.isDirectory(p)).thenComparing(Path::toString)).forEach(p->{
+                DefaultMutableTreeNode child=new DefaultMutableTreeNode(p);if(Files.isDirectory(p))child.add(new DefaultMutableTreeNode("…"));node.add(child);});
+        }catch(IOException e){state.setText("Папка недоступна: "+dir.getFileName());}}
+    void treeOpen(){Object item=tree.getLastSelectedPathComponent();if(item instanceof DefaultMutableTreeNode n&&n.getUserObject() instanceof Path p&&Files.isRegularFile(p))open(p);}
+    void openProblem(){Problem p=problemList.getSelectedValue();if(p!=null){open(p.file());if(editor()!=null&&p.file().equals(editor().path))editor().jump(p.line(),p.column());}}
+    void find(){SourceEditor ed=editor();if(ed==null)return;String query=JOptionPane.showInputDialog(this,"Найти в "+ed.name(),ed.text.getSelectedText());
+        if(query==null||query.isEmpty())return;String s=ed.source().toLowerCase(Locale.ROOT);String q=query.toLowerCase(Locale.ROOT);
+        int i=s.indexOf(q,ed.text.getSelectionEnd());if(i<0)i=s.indexOf(q);if(i>=0){ed.text.requestFocusInWindow();ed.text.select(i,i+query.length());}else state.setText("Совпадений нет");}
+    void quickOpen(){
+        JDialog d=new JDialog(this,"Быстрый переход",true);JTextField query=new JTextField();query.setBorder(pad(12,12));
+        query.getAccessibleContext().setAccessibleName("Имя файла");DefaultListModel<Path> model=new DefaultListModel<>();JList<Path> list=new JList<>(model);
+        list.setFixedCellHeight(27);List<Path> candidates=new ArrayList<>();Path base=folder;
+        Runnable filter=()->{model.clear();String q=query.getText().toLowerCase(Locale.ROOT);candidates.stream().filter(p->p.toString().toLowerCase(Locale.ROOT).contains(q)).limit(100).forEach(model::addElement);list.setSelectedIndex(0);};
+        new SwingWorker<List<Path>,Void>(){
+            protected List<Path> doInBackground() throws IOException{List<Path> found=new ArrayList<>();
+                Files.walkFileTree(base,new SimpleFileVisitor<>(){
+                    public FileVisitResult preVisitDirectory(Path p,java.nio.file.attribute.BasicFileAttributes a){return !p.equals(base)&&p.getFileName().toString().startsWith(".")?FileVisitResult.SKIP_SUBTREE:FileVisitResult.CONTINUE;}
+                    public FileVisitResult visitFile(Path p,java.nio.file.attribute.BasicFileAttributes a){if(a.isRegularFile()&&pascal(p))found.add(base.relativize(p));return FileVisitResult.CONTINUE;}
+                });found.sort(Path::compareTo);return found;}
+            protected void done(){try{candidates.addAll(get());filter.run();}catch(Exception e){error(e);}}
+        }.execute();
+        query.getDocument().addDocumentListener(new DocumentListener(){public void insertUpdate(DocumentEvent e){filter.run();}public void removeUpdate(DocumentEvent e){filter.run();}public void changedUpdate(DocumentEvent e){}});
+        Runnable select=()->{Path p=list.getSelectedValue();if(p!=null){d.dispose();open(base.resolve(p));}};
+        bind(query,"DOWN",()->list.setSelectedIndex(Math.min(model.size()-1,list.getSelectedIndex()+1)));
+        bind(query,"UP",()->list.setSelectedIndex(Math.max(0,list.getSelectedIndex()-1)));bind(query,"ENTER",select);bind(list,"ENTER",select);
+        list.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){if(e.getClickCount()==2)select.run();}});
+        d.getRootPane().registerKeyboardAction(e->d.dispose(),KeyStroke.getKeyStroke("ESCAPE"),JComponent.WHEN_IN_FOCUSED_WINDOW);
+        d.add(query,BorderLayout.NORTH);d.add(new JScrollPane(list));d.setSize(520,360);d.setLocationRelativeTo(this);d.setVisible(true);
+    }
+    void send(String s){if(control!=null){control.println(s);control.flush();}}
+    void sendInput(String s){send("input "+Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8)));}
+    void launch(boolean dbg){if(session!=null||!save(editor()))return;
+        target=editor();List<String> cmd=new ArrayList<>(List.of("python3","-u",System.getProperty("studio.home")+"/desktop/bridge.py",target.path.toString(),dbg?"debug":"run"));
+        target.breakLines().forEach(n->cmd.add(n.toString()));
+        try{session=new ProcessBuilder(cmd).redirectErrorStream(true).start();}catch(IOException e){error(e);return;}
+        Process worker=session;control=new PrintWriter(worker.getOutputStream(),true,StandardCharsets.UTF_8);
+        debugging=dbg;paused=false;partial="";exitCode=null;interrupted=false;terminal.setText("");problems.clear();tools.setTitleAt(1,"Диагностика");tools.setSelectedIndex(0);
+        state.setForeground(GOLD);state.setText("Сборка · "+target.name());updateControls();
+        new Thread(()->{
+            try(BufferedReader r=worker.inputReader(StandardCharsets.UTF_8)){String chunk;while((chunk=r.readLine())!=null){
+                String record=chunk;SwingUtilities.invokeLater(()->event(record));}}
+            catch(IOException ex){SwingUtilities.invokeLater(()->terminal.append(ex.getMessage()+"\n"));}
+            SwingUtilities.invokeLater(()->{session=null;control=null;debugging=false;paused=false;target.clearExecution();updateControls();
+                boolean success=Integer.valueOf(0).equals(exitCode);
+                state.setForeground(interrupted?GOLD:success?MINT:PINK);
+                state.setText(interrupted?"Остановлено":success?"Завершено · код 0":exitCode==null?"Ошибка запуска":"Ошибка · код "+exitCode);
+                if(!success&&!interrupted&&!problems.isEmpty())tools.setSelectedIndex(1);});
+        },"pascal-session").start();
+    }
+    void event(String record){
+        int space=record.indexOf(' ');if(space<0){terminal.append(record+"\n");return;}
+        String value;try{value=new String(Base64.getDecoder().decode(record.substring(space+1)),StandardCharsets.UTF_8);}
+        catch(IllegalArgumentException ex){terminal.append(record+"\n");return;}
+        switch(record.substring(0,space)){
+            case "state" -> state.setText(value+" · "+target.name());
+            case "output" -> {terminal.append(value);terminal.setCaretPosition(terminal.getDocument().getLength());
+                String[] rows=(partial+value).split("\n",-1);partial=rows[rows.length-1];
+                for(int i=0;i<rows.length-1;i++){String row=rows[i];
+                    if(row.matches("Код завершения: -?\\d+"))exitCode=Integer.valueOf(row.substring(row.lastIndexOf(' ')+1));
+                    Matcher m=DIAGNOSTIC.matcher(row);
+                    if(m.find()){Path file=target.path.getParent().resolve(m.group(1)).normalize();
+                        problems.addElement(new Problem(file,Integer.parseInt(m.group(2)),Integer.parseInt(m.group(3)),m.group(4)+": "+m.group(5)));tools.setTitleAt(1,"Диагностика · "+problems.size());}
+                    if(debugging){Matcher frame=Pattern.compile("frame #0:.* at "+Pattern.quote(target.name())+":(\\d+)").matcher(row);
+                        if(frame.find()){if(files.indexOfComponent(target)>=0)files.setSelectedComponent(target);target.stopped(Integer.parseInt(frame.group(1)));paused=true;state.setText("Пауза · "+target.name());updateControls();}
+                        if(row.matches("(?:\\(lldb\\) )?Process \\d+ exited with status = .*"))sendInput("quit");}
+                }}
+        }
+    }
+    public static void main(String[] args)throws Exception{
+        System.setProperty("apple.laf.useScreenMenuBar","true");System.setProperty("apple.awt.application.name","Pascal Studio");
+        install();Path source=Path.of(args.length>0?args[0]:System.getProperty("studio.home")+"/examples/hello.pas").toAbsolutePath().normalize();
+        SwingUtilities.invokeLater(()->new PascalStudio(source).setVisible(true));
+    }
+}
