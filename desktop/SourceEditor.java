@@ -22,6 +22,10 @@ final class SourceEditor extends JPanel {
     String completionOwner="";
     Path path;
     final JTextPane text=new JTextPane(){
+        @Override protected void paintComponent(Graphics graphics){
+            super.paintComponent(graphics);
+            if(PascalStudio.pascal(path))paintIndentGuides(graphics);
+        }
         public String getToolTipText(MouseEvent e){return helpAt(viewToModel2D(e.getPoint()));}
         public boolean getScrollableTracksViewportWidth(){
             return getUI().getPreferredSize(this).width <= getParent().getWidth();
@@ -146,11 +150,8 @@ final class SourceEditor extends JPanel {
         key("meta C",text::copy);key("meta X",text::cut);key("meta V",text::paste);key("meta A",text::selectAll);
         key("meta Y",()->{if(undo.canUndo())undo.undo();});key("meta Z",()->{if(undo.canUndo())undo.undo();});key("meta shift Z",()->{if(undo.canRedo())undo.redo();});
         key("TAB",()->text.replaceSelection("  "));
-        key("ENTER",()->{
-            String prefix=source().substring(0,text.getSelectionStart());String line=prefix.substring(prefix.lastIndexOf('\n')+1);
-            Matcher m=Pattern.compile("^\\h*").matcher(line);m.find();
-            text.replaceSelection("\n"+m.group()+(line.matches("(?i).*\\b(begin|then|do|repeat|of)\\s*$")?"  ":""));
-        });
+        key("ENTER",this::insertNewline);
+        key("meta D",this::duplicateLineOrSelection);
         ToolTipManager.sharedInstance().registerComponent(text);
         suggestions.setFocusable(false);
         suggestions.setBackground(StudioTheme.PANEL);
@@ -188,6 +189,97 @@ final class SourceEditor extends JPanel {
         text.addFocusListener(new FocusAdapter(){public void focusLost(FocusEvent e){suggestions.setVisible(false);}});
         key("meta PERIOD",this::complete);key("ctrl J",this::documentation);highlight();
     }
+    private static final Pattern BLOCK_TOKENS=Pattern.compile(
+        "(?is)//[^\\r\\n]*|\\{[^}]*+}?|\\(\\*.*?(?:\\*\\)|\\z)|'(?:''|[^'\\r\\n])*+'?|\\b(begin|case|record|try|asm|end)\\b");
+    private static final Pattern INDENT=Pattern.compile("^[ \\t]*");
+
+    private void insertNewline(){
+        String source=source();
+        int caret=text.getSelectionStart();
+        int lineStart=source.lastIndexOf('\n',caret-1)+1;
+        String before=source.substring(lineStart,caret);
+        String indent=indentOf(before);
+        String newline="\n"+indent;
+        if(before.matches("(?i).*\\b(begin|then|do|repeat|of)\\h*$"))newline+="  ";
+        if(PascalStudio.pascal(path)&&text.getSelectionEnd()==caret&&
+                before.matches("(?i).*\\bbegin\\h*$")&&
+                source.substring(caret,nextLineEnd(source,caret)).isBlank()){
+            int opener=before.toLowerCase(Locale.ROOT).lastIndexOf("begin")+lineStart;
+            Matcher tokens=BLOCK_TOKENS.matcher(source);
+            int depth=0, outer=0;
+            boolean found=false, closed=false;
+            while(tokens.find()){
+                String word=tokens.group(1);
+                if(word==null)continue;
+                if(tokens.start()==opener){found=true;outer=depth;depth=1;continue;}
+                if(!word.equalsIgnoreCase("end")){depth++;continue;}
+                if(depth>0)depth--;
+                if(found&&depth==0){
+                    int closerStart=source.lastIndexOf('\n',tokens.start()-1)+1;
+                    closed=indentOf(source.substring(closerStart,tokens.start())).length()>=indent.length();
+                    break;
+                }
+            }
+            if(found&&!closed){
+                String suffix=outer==0&&source.substring(caret).isBlank()?".":";";
+                text.replaceSelection(newline+"\n"+indent+"end"+suffix);
+                text.setCaretPosition(caret+newline.length());
+                return;
+            }
+        }
+        text.replaceSelection(newline);
+    }
+
+    private static String indentOf(String line){
+        Matcher indent=INDENT.matcher(line);
+        return indent.find()?indent.group():"";
+    }
+
+    private static int nextLineEnd(String source,int offset){
+        int end=source.indexOf('\n',offset);
+        return end<0?source.length():end;
+    }
+
+    private void duplicateLineOrSelection(){
+        int start=text.getSelectionStart(),end=text.getSelectionEnd();
+        String source=source();
+        if(start!=end){
+            text.setCaretPosition(end);
+            text.replaceSelection(source.substring(start,end));
+            return;
+        }
+        int lineStart=source.lastIndexOf('\n',start-1)+1;
+        int lineEnd=nextLineEnd(source,start);
+        text.setCaretPosition(lineEnd);
+        text.replaceSelection("\n"+source.substring(lineStart,lineEnd));
+        text.setCaretPosition(lineEnd+1+start-lineStart);
+    }
+
+    private void paintIndentGuides(Graphics graphics){
+        Rectangle clip=graphics.getClipBounds();
+        if(clip==null)return;
+        Element lines=doc.getDefaultRootElement();
+        int first=lines.getElementIndex(text.viewToModel2D(new Point(0,clip.y)));
+        graphics.setColor(StudioTheme.LINE);
+        for(int index=first;index<lines.getElementCount();index++){
+            Element line=lines.getElement(index);
+            int start=line.getStartOffset();
+            try{
+                Rectangle2D startBox=text.modelToView2D(start);
+                if(startBox==null||startBox.getY()>clip.getMaxY())break;
+                String content=doc.getText(start,Math.min(doc.getLength()+1,line.getEndOffset())-start-1);
+                String indent=indentOf(content);
+                for(int column=0;column<indent.length();){
+                    Rectangle2D guide=text.modelToView2D(start+column);
+                    if(guide==null)break;
+                    int x=(int)guide.getX()-3;
+                    graphics.drawLine(x,(int)startBox.getY(),x,(int)Math.ceil(startBox.getMaxY()));
+                    column+=indent.charAt(column)=='\t'?1:2;
+                }
+            }catch(BadLocationException exception){break;}
+        }
+    }
+
     void key(String key,Runnable fn){
         text.getInputMap().put(KeyStroke.getKeyStroke(key),key);
         text.getActionMap().put(key,new AbstractAction(){public void actionPerformed(ActionEvent e){fn.run();}});
