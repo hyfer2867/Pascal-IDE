@@ -12,7 +12,7 @@ import threading
 
 def build_command(source, directory):
     executable = directory / "program"
-    return ["fpc", "-B", "-gw", "-gl", "-O-", f"-FU{directory}",
+    return ["fpc", "-Mobjfpc", "-B", "-gw", "-gl", "-O-", f"-FU{directory}",
             f"-o{executable}", str(source)], executable
 
 

@@ -81,7 +81,8 @@ final class SourceEditor extends JPanel {
             public void changedUpdate(DocumentEvent e){} void changed(){dirty=true;timer.restart();}
         });
         text.addCaretListener(e->{gutter.repaint();update.run();});
-        key("meta Z",()->{if(undo.canUndo())undo.undo();});key("meta shift Z",()->{if(undo.canRedo())undo.redo();});
+        key("meta C",text::copy);key("meta X",text::cut);key("meta V",text::paste);key("meta A",text::selectAll);
+        key("meta Y",()->{if(undo.canUndo())undo.undo();});key("meta Z",()->{if(undo.canUndo())undo.undo();});key("meta shift Z",()->{if(undo.canRedo())undo.redo();});
         key("TAB",()->text.replaceSelection("  "));
         key("ENTER",()->{
             String prefix=source().substring(0,text.getSelectionStart());String line=prefix.substring(prefix.lastIndexOf('\n')+1);
@@ -103,7 +104,7 @@ final class SourceEditor extends JPanel {
                 }}
         });
         text.addFocusListener(new FocusAdapter(){public void focusLost(FocusEvent e){suggestions.setVisible(false);}});
-        key("ctrl SPACE",this::complete);key("ctrl J",this::documentation);highlight();
+        key("meta PERIOD",this::complete);key("ctrl J",this::documentation);highlight();
     }
     void key(String key,Runnable fn){
         text.getInputMap().put(KeyStroke.getKeyStroke(key),key);
@@ -114,6 +115,7 @@ final class SourceEditor extends JPanel {
     String name(){return path==null?"Untitled.pas":path.getFileName().toString();}
     Set<Integer> breakLines(){Set<Integer> set=new TreeSet<>();for(Position p:breaks)set.add(doc.getDefaultRootElement().getElementIndex(p.getOffset())+1);return set;}
     void highlight(){
+        if(!PascalStudio.pascal(path))return;
         styling=true;
         try{
             String s=source();StringBuilder clean=new StringBuilder(s);
@@ -150,6 +152,7 @@ final class SourceEditor extends JPanel {
         return var==null||var.type()==null?"?":var.type();
     }
     String helpAt(int at){
+        if(!PascalStudio.pascal(path))return null;
         String s=source();if(at<0||at>=s.length()||!Character.isJavaIdentifierPart(s.charAt(at)))return null;
         int a=at,b=at;while(a>0&&Character.isJavaIdentifierPart(s.charAt(a-1)))a--;
         while(b<s.length()&&Character.isJavaIdentifierPart(s.charAt(b)))b++;
@@ -166,6 +169,7 @@ final class SourceEditor extends JPanel {
     }
     void complete(){showChoices(true);}
     void showChoices(boolean manual){
+        if(!PascalStudio.pascal(path))return;
         if(!text.isShowing()||!text.isFocusOwner())return;String s=source();int end=text.getCaretPosition(),start=end;
         while(start>0&&Character.isJavaIdentifierPart(s.charAt(start-1)))start--;
         String prefix=s.substring(start,end),owner=receiver(s,start);
