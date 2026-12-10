@@ -51,13 +51,13 @@ class Session:
                 except ProcessLookupError:
                     pass
 
-    def command(self, args):
+    def command(self, args, cwd=None):
         master, slave = pty.openpty()
         try:
             with self.lock:
                 if self.stopped:
                     return -1
-                proc = subprocess.Popen(args, cwd=self.source.parent, stdin=slave, stdout=slave,
+                proc = subprocess.Popen(args, cwd=cwd or self.source.parent, stdin=slave, stdout=slave,
                                         stderr=slave, start_new_session=True,
                                         env={**os.environ, "TERM": "dumb"})
                 self.fd, self.process = master, proc
@@ -90,7 +90,7 @@ class Session:
                 if code == 0:
                     self.events.put(("state", "Отладка" if self.debug else "Выполнение"))
                     code = self.command(debug_command(self.source, exe, self.lines)
-                                        if self.debug else [str(exe)])
+                                        if self.debug else [str(exe), *getattr(self, "args", [])], getattr(self, "cwd", None))
                 self.events.put(("output", f"\nКод завершения: {code}\n"))
         except OSError as error:
             self.events.put(("output", f"\nОшибка: {error}\n"))

@@ -13,4 +13,4 @@ if [[ ! -e "$classes/.compiled" || -n "$(find desktop -name '*.java' -newer "$cl
   "$JAVA_HOME/bin/javac" --release 17 -encoding UTF-8 -d "$classes" "$sources[@]"
   touch "$classes/.compiled"
 fi
-exec "$JAVA_HOME/bin/java" -Dfile.encoding=UTF-8 -Dstudio.home="$PWD" -cp "$classes" PascalStudio "$@"
+exec "$JAVA_HOME/bin/java" -Dapple.laf.useScreenMenuBar=true -Dapple.awt.application.appearance=NSAppearanceNameDarkAqua -Dfile.encoding=UTF-8 -Dstudio.home="$PWD" -cp "$classes" PascalStudio "$@"

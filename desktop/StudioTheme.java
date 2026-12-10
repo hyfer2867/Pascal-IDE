@@ -49,6 +49,10 @@ class StudioTheme extends JFrame {
         UIManager.put("ComboBox.background",TOP);
         UIManager.put("ComboBox.foreground",INK);
         UIManager.put("ScrollBar.width",8);
+        if(System.getProperty("os.name","").startsWith("Mac")){
+            UIManager.put("MenuBarUI","com.apple.laf.AquaMenuBarUI");
+            UIManager.put("MenuBar.background",PANEL);
+        }
         UIManager.put("ScrollBar.thumb",LINE);
         UIManager.put("ToolTip.background",TOP);
         UIManager.put("ToolTip.foreground",INK);

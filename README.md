@@ -1,31 +1,32 @@
 # Pascal Studio
 
-Настольная IDE для Free Pascal на macOS. Окно построено на Java Swing. Редактор, дерево проекта, вкладки, консоль и панель диагностики работают локально.
+A local Free Pascal IDE for macOS, built with Swing. Open **Pascal IDE.command** to start. On first launch the script compiles the Java frontend. To open another source file, pass its path as the first argument.
 
-## Запуск
+Requires a JDK (17+ with javac), Python 3.9+, Free Pascal, and LLDB's debug adapter (`lldb-dap` on PATH or available through `xcrun`). The launcher uses JAVA_HOME, the runtime bundled with PyCharm, or a system JDK. The earlier Tk interface remains available via `python3 ide.py`.
 
-Откройте **Pascal IDE.command**. При первом старте скрипт компилирует интерфейс в скрытом каталоге проекта. После изменений в Java-коде он пересобирает интерфейс автоматически. Чтобы сразу открыть свой файл, передайте путь аргументом:
+## Run and debug
 
-```sh
-./"Pascal IDE.command" ~/Projects/demo/main.pas
-```
+The toolbar selector defaults to **Current File**. Use **Run → Edit Run Configurations…** to save a named main program, arguments and working directory. Paths are relative to the project folder. Arguments accept shell-style quotes. Choose **Current File** before creating another profile. Profiles are stored in the project's `.pascal-studio/run.properties`. Modified open files are saved before building.
 
-Нужны JDK 17 или новее с javac, Python 3.9+, Free Pascal и LLDB. Скрипт использует JAVA_HOME, затем проверяет JetBrains Runtime внутри /Applications/PyCharm.app, затем системный JDK. Python обслуживает консоль компилятора и отладчика. Предыдущий интерфейс доступен через `python3 ide.py` при установленном Tk.
+Click the gutter to set a breakpoint. Start debugging to see the call stack, variables and watches. Select a frame to inspect its variables and source location. Expand a structured value to inspect the children supplied by LLDB. Enter a watch under **Watches**, then press Return. Backspace removes the selected watch. Hover over a variable in the selected source frame for its paused value. **Pause** suspends a running debug session. The **Console** tab holds program output and input, including during debugging.
 
-## Рабочее место
+Variable and expression support depends on the DWARF information emitted by FPC and the Pascal types understood by the installed LLDB. Watches refresh when execution stops or the selected frame changes. Breakpoints apply when starting a session.
 
-| Действие | Управление |
+## Editing
+
+The editor suggests completions as you type. Use the arrow keys to select a suggestion and Return to insert it. Hover over a supported built-in, statement, or local declaration for quick documentation. The offline catalog includes routines such as WriteLn, ReadLn, Length and SetLength. The declaration index covers the active file and simple record fields.
+
+| Action | macOS shortcut |
 | --- | --- |
-| Запустить активную программу | **Пуск** или F5 сохраняет файл, собирает его в отдельном временном каталоге и запускает |
-| Отлаживать | Нажмите возле номера строки и затем F6. Без точек останова LLDB попробует остановиться при входе в Pascal-программу |
-| Сделать шаг | При остановке в консоли появляются кнопки продолжения, шага, входа в процедуру, просмотра переменных и стека |
-| Ввести данные | Поле под консолью и Enter для ReadLn или команд LLDB |
-| Перейти к ошибке сборки | Двойной щелчок или Enter по сообщению во вкладке **Диагностика** |
-| Открыть файл | Двойной щелчок в дереве либо ⌘P, часть имени и Enter. Каждый файл открывается в своей вкладке |
-| Найти объявление | Список **Структура файла** внизу панели проекта |
-| Найти текст или перейти к строке | ⌘F или ⌘L |
-| Создать, сохранить, закрыть вкладку | ⌘N, ⌘S, ⌘W |
-| Дополнить слово | Control + пробел после начала имени |
-| Освободить место для кода | ⌘1 скрывает или возвращает дерево, разделители панелей можно перетаскивать |
+| Run / Debug | ⌃R / ⌃D |
+| Toggle breakpoint | ⌘F8 |
+| Resume / Stop | F9 / ⌘F2 |
+| Step over / into / out | F8 / F7 / ⇧F8 |
+| Evaluate expression | ⌥F8 |
+| Complete code | ⌃Space |
+| Quick documentation | F1 or ⌃J |
+| Go to file / line | ⇧⌘O / ⌘L |
+| Find / Save / Close tab | ⌘F / ⌘S / ⌘W |
+| Toggle project tree | ⌘1 |
 
-Редактор работает с файлами UTF-8. Вкладки сохраняют независимые буферы отмены и точки останова в пределах сеанса. Сборка использует сохранённые версии модулей на диске. Инспекция переменных зависит от поддержки типов Pascal в установленном LLDB.
+Double-click a compiler diagnostic in **Problems** to jump to the reported file, line and column.

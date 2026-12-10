@@ -14,8 +14,14 @@ final class SourceEditor extends JPanel {
     static final String WORDS="program unit interface implementation uses const type var function procedure begin end if then else for to downto do while repeat until case of record array class result and or not div mod exit try finally integer string boolean writeln readln constructor destructor";
     static final Pattern TOKENS=Pattern.compile("(?is)(//[^\\n]*|\\{.*?(?:}|$)|\\(\\*.*?(?:\\*\\)|$))|('(?:''|[^'\\n])*'?)|\\b("+WORDS.replace(" ","|")+")\\b|\\b(\\d+)\\b");
     static final Pattern DECL=Pattern.compile("(?im)^\\h*(?:function|procedure|program|unit|constructor|destructor)\\h+([\\w.]+)");
+    final PascalInsight insight=new PascalInsight();
+    final Map<String,String> runtime=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    final JPopupMenu suggestions=new JPopupMenu();
+    final JList<String> choices=new JList<>();
+    int replacementStart;
     Path path;
     final JTextPane text=new JTextPane(){
+        public String getToolTipText(MouseEvent e){return helpAt(viewToModel2D(e.getPoint()));}
         public boolean getScrollableTracksViewportWidth(){
             return getUI().getPreferredSize(this).width <= getParent().getWidth();
         }
@@ -56,7 +62,7 @@ final class SourceEditor extends JPanel {
                 }
             }
         };
-        gutter.setToolTipText("Поставить или снять точку останова");
+        gutter.setToolTipText("Toggle line breakpoint");
         gutter.addMouseListener(new MouseAdapter(){public void mousePressed(MouseEvent e){
             int offset=text.viewToModel2D(new Point(0,e.getY()));
             int n=doc.getDefaultRootElement().getElementIndex(offset);
@@ -82,7 +88,22 @@ final class SourceEditor extends JPanel {
             Matcher m=Pattern.compile("^\\h*").matcher(line);m.find();
             text.replaceSelection("\n"+m.group()+(line.matches("(?i).*\\b(begin|then|do|repeat|of)\\s*$")?"  ":""));
         });
-        key("ctrl SPACE",this::complete);highlight();
+        ToolTipManager.sharedInstance().registerComponent(text);
+        suggestions.setFocusable(false);choices.setFocusable(false);suggestions.add(choices);
+        choices.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){accept();}});
+        javax.swing.Timer offer=new javax.swing.Timer(190,e->showChoices(false));offer.setRepeats(false);
+        text.addKeyListener(new KeyAdapter(){
+            public void keyTyped(KeyEvent e){if(Character.isLetterOrDigit(e.getKeyChar())||e.getKeyChar()=='.')offer.restart();}
+            public void keyPressed(KeyEvent e){if(!suggestions.isVisible())return;
+                switch(e.getKeyCode()){
+                    case KeyEvent.VK_DOWN,KeyEvent.VK_UP -> {int step=e.getKeyCode()==KeyEvent.VK_DOWN?1:-1;choices.setSelectedIndex(Math.max(0,Math.min(choices.getModel().getSize()-1,choices.getSelectedIndex()+step)));e.consume();}
+                    case KeyEvent.VK_TAB,KeyEvent.VK_ENTER -> {accept();e.consume();}
+                    case KeyEvent.VK_ESCAPE -> {suggestions.setVisible(false);e.consume();}
+                    default -> suggestions.setVisible(false);
+                }}
+        });
+        text.addFocusListener(new FocusAdapter(){public void focusLost(FocusEvent e){suggestions.setVisible(false);}});
+        key("ctrl SPACE",this::complete);key("ctrl J",this::documentation);highlight();
     }
     void key(String key,Runnable fn){
         text.getInputMap().put(KeyStroke.getKeyStroke(key),key);
@@ -90,7 +111,7 @@ final class SourceEditor extends JPanel {
     }
     String source(){try{return doc.getText(0,doc.getLength());}catch(BadLocationException e){throw new AssertionError(e);}}
     int line(){return doc.getDefaultRootElement().getElementIndex(text.getCaretPosition())+1;}
-    String name(){return path==null?"Без имени.pas":path.getFileName().toString();}
+    String name(){return path==null?"Untitled.pas":path.getFileName().toString();}
     Set<Integer> breakLines(){Set<Integer> set=new TreeSet<>();for(Position p:breaks)set.add(doc.getDefaultRootElement().getElementIndex(p.getOffset())+1);return set;}
     void highlight(){
         styling=true;
@@ -103,7 +124,7 @@ final class SourceEditor extends JPanel {
                 doc.setCharacterAttributes(m.start(),m.end()-m.start(),ink(c),true);
                 if(m.group(1)!=null||m.group(2)!=null)for(int i=m.start();i<m.end();i++)if(clean.charAt(i)!='\n')clean.setCharAt(i,' ');
             }
-            symbols.clear();m=DECL.matcher(clean);while(m.find())symbols.put(m.group(1),m.start(1));
+            insight.index(clean.toString());symbols.clear();m=DECL.matcher(clean);while(m.find())symbols.put(m.group(1),m.start(1));
         }finally{styling=false;}
     }
     void jump(int line,int column){
@@ -111,22 +132,53 @@ final class SourceEditor extends JPanel {
         text.setCaretPosition(Math.min(row.getStartOffset()+Math.max(0,column-1),Math.min(doc.getLength(),row.getEndOffset()-1)));
         text.requestFocusInWindow();
     }
+    void toggleAtCaret(){
+        int line=line()-1;Element root=doc.getDefaultRootElement();
+        if(!breaks.removeIf(p->root.getElementIndex(p.getOffset())==line)){
+            try{breaks.add(doc.createPosition(root.getElement(line).getStartOffset()));}catch(BadLocationException ignored){}}
+        gutter.repaint();
+    }
     void clearExecution(){if(execution!=null)text.getHighlighter().removeHighlight(execution);execution=null;}
     void stopped(int line){
         clearExecution();jump(line,1);Element row=doc.getDefaultRootElement().getElement(line()-1);
         try{execution=text.getHighlighter().addHighlight(row.getStartOffset(),Math.min(doc.getLength(),row.getEndOffset()),
                 new DefaultHighlighter.DefaultHighlightPainter(StudioTheme.c(0x30574e)));}catch(BadLocationException ignored){}
     }
-    void complete(){
-        String s=source();int end=text.getCaretPosition();Matcher prefix=Pattern.compile("\\w+$").matcher(s.substring(0,end));
-        if(!prefix.find())return;String word=prefix.group();int start=prefix.start();
-        Set<String> options=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        Matcher tokens=Pattern.compile("[\\p{L}_][\\w]*").matcher(s+" "+WORDS);while(tokens.find()){
-            String w=tokens.group();if(w.length()>word.length()&&w.regionMatches(true,0,word,0,word.length()))options.add(w);
-        }
-        JPopupMenu menu=new JPopupMenu();options.stream().limit(20).forEach(w->{JMenuItem item=menu.add(w);
-            item.addActionListener(e->{text.select(start,end);text.replaceSelection(w);});});
-        try{Rectangle r=text.modelToView2D(end).getBounds();if(menu.getComponentCount()>0)menu.show(text,r.x,r.y+r.height);}
+    String receiver(String s,int start){
+        Matcher m=Pattern.compile("(\\w+)\\.\\h*$").matcher(s.substring(0,start));
+        if(!m.find())return "";PascalInsight.Symbol var=insight.lookup(m.group(1),start,"");
+        return var==null||var.type()==null?"?":var.type();
+    }
+    String helpAt(int at){
+        String s=source();if(at<0||at>=s.length()||!Character.isJavaIdentifierPart(s.charAt(at)))return null;
+        int a=at,b=at;while(a>0&&Character.isJavaIdentifierPart(s.charAt(a-1)))a--;
+        while(b<s.length()&&Character.isJavaIdentifierPart(s.charAt(b)))b++;
+        String name=s.substring(a,b),owner=receiver(s,a);PascalInsight.Symbol item=insight.lookup(name,b,owner);
+        String value=owner.isEmpty()?runtime.get(name):null;if(item==null&&value==null)return null;
+        return "<html><body style='padding:7px;width:280px'><b>"+PascalInsight.escape(item==null?name:item.signature())+"</b>"+
+            (item==null?"":"<p>"+PascalInsight.escape(item.description())+"</p>")+
+            (value==null?"":"<p>Paused value: <b>"+PascalInsight.escape(value)+"</b></p>")+
+            (item!=null&&item.offset()<0?"<small>Free Pascal · Language and RTL</small>":"")+"</body></html>";
+    }
+    void documentation(){
+        String help=helpAt(text.getCaretPosition());if(help==null&&text.getCaretPosition()>0)help=helpAt(text.getCaretPosition()-1);
+        if(help!=null)JOptionPane.showMessageDialog(this,new JLabel(help),"Quick Documentation",JOptionPane.PLAIN_MESSAGE);
+    }
+    void complete(){showChoices(true);}
+    void showChoices(boolean manual){
+        if(!text.isShowing()||!text.isFocusOwner())return;String s=source();int end=text.getCaretPosition(),start=end;
+        while(start>0&&Character.isJavaIdentifierPart(s.charAt(start-1)))start--;
+        String prefix=s.substring(start,end),owner=receiver(s,start);
+        if(!manual&&owner.isEmpty()&&prefix.length()<2)return;
+        Set<String> names=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        if(owner.isEmpty()){names.addAll(PascalInsight.library.keySet());names.addAll(Arrays.asList(WORDS.split(" ")));}
+        for(PascalInsight.Symbol sym:insight.symbols)if(sym.owner().equalsIgnoreCase(owner))names.add(sym.name());
+        String[] matches=names.stream().filter(n->n.length()>prefix.length()&&n.regionMatches(true,0,prefix,0,prefix.length())).limit(10).toArray(String[]::new);
+        suggestions.setVisible(false);if(matches.length==0)return;
+        choices.setListData(matches);choices.setSelectedIndex(0);replacementStart=start;
+        try{Rectangle r=text.modelToView2D(end).getBounds();suggestions.show(text,r.x,r.y+r.height);}
         catch(BadLocationException ignored){}
     }
+    void accept(){String choice=choices.getSelectedValue();suggestions.setVisible(false);
+        if(choice!=null){text.select(replacementStart,text.getCaretPosition());text.replaceSelection(choice);}}
 }
