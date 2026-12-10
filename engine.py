@@ -23,7 +23,9 @@ def debug_command(source, executable, lines):
     args = ["lldb", "--no-lldbinit", "--no-use-colors"]
     for line in lines:
         args.extend(["-o", f"breakpoint set --file {quote(source.name)} --line {line}"])
-    args.extend(["-o", "run" if lines else "process launch --stop-at-entry", "--", str(executable)])
+    if not lines:
+        args.extend(["-o", "breakpoint set --name PASCALMAIN"])
+    args.extend(["-o", "run", "--", str(executable)])
     return args
 
 
