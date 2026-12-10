@@ -8,6 +8,10 @@ Requires a JDK (17+ with javac), Python 3.9+, Free Pascal, and LLDB's debug adap
 
 The toolbar selector defaults to **Current File**. Use **Edit Configurations…** in the toolbar selector to save a named main program, arguments and working directory. Paths are relative to the project folder. Arguments accept shell-style quotes. Choose **Current File** before creating another profile. Profiles are stored in the project's `.pascal-studio/run.properties`. Modified open files are saved before building.
 
+To supply default arguments from a source file, add a comment near the top such as `// pascal-studio: args board.dat white`. An explicit argument list in the run configuration takes precedence.
+
+For arguments that should survive replacing the source, put them in a neighboring file named after the source with an added `.args` suffix, for example `main.pas.args`. Run and Debug read it automatically when the launch configuration leaves arguments blank.
+
 Click the gutter to set a breakpoint. Start debugging to see the call stack, variables and watches. Select a frame to inspect its variables and source location. Expand a structured value to inspect the children supplied by LLDB. Enter a watch under **Watches**, then press Return. Backspace removes the selected watch. Hover over a variable in the selected source frame for its paused value. **Pause** suspends a running debug session. During debugging the console appears beside the inspector. Type directly after the output and press Return to send a line. Select text and use ⌘C to copy it.
 
 Variable and expression support depends on the DWARF information emitted by FPC and the Pascal types understood by the installed LLDB. Watches refresh when execution stops or the selected frame changes. Breakpoints apply when starting a session.

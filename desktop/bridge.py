@@ -2,6 +2,7 @@
 import base64
 from pathlib import Path
 import queue
+import re
 import os
 import shlex
 import sys
@@ -12,7 +13,17 @@ from engine import Session
 
 events = queue.Queue()
 source = Path(sys.argv[1])
-args = shlex.split(os.environ.get("PASCAL_ARGS", ""))
+argument_text = os.environ.get("PASCAL_ARGS", "")
+defaults = source.with_name(source.name + ".args")
+if not argument_text.strip() and defaults.is_file():
+    argument_text = defaults.read_text(encoding="utf-8-sig")
+if not argument_text.strip():
+    with source.open(encoding="utf-8-sig") as file:
+        header = file.read(4096)
+    directive = re.search(r"(?m)^[ \t]*//[ \t]*pascal-studio: args[ \t]+([^\r\n]+)", header)
+    if directive:
+        argument_text = directive.group(1)
+args = shlex.split(argument_text)
 cwd = Path(os.environ.get("PASCAL_WORKDIR", source.parent))
 points = {}
 for item in sys.argv[3:]:

@@ -19,6 +19,7 @@ final class SourceEditor extends JPanel {
     final JPopupMenu suggestions=new JPopupMenu();
     final JList<String> choices=new JList<>();
     int replacementStart;
+    String completionOwner="";
     Path path;
     final JTextPane text=new JTextPane(){
         public String getToolTipText(MouseEvent e){return helpAt(viewToModel2D(e.getPoint()));}
@@ -33,6 +34,56 @@ final class SourceEditor extends JPanel {
     final JComponent gutter;
     boolean dirty, styling;
     Object execution;
+    private final List<Object> diagnosticMarks=new ArrayList<>();
+
+    private static final class Underline extends DefaultHighlighter.DefaultHighlightPainter {
+        Underline(Color color){super(color);}
+
+        @Override public Shape paintLayer(Graphics graphics,int start,int end,Shape bounds,
+                JTextComponent component,View view){
+            try{
+                Shape shape=view.modelToView(start,Position.Bias.Forward,end,Position.Bias.Backward,bounds);
+                Rectangle area=shape.getBounds();
+                graphics.setColor(getColor());
+                int baseline=area.y+area.height-2;
+                for(int x=area.x;x<area.x+Math.max(4,area.width);x+=4){
+                    graphics.drawLine(x,baseline,x+2,baseline-2);
+                    graphics.drawLine(x+2,baseline-2,x+4,baseline);
+                }
+                return area;
+            }catch(BadLocationException exception){
+                return null;
+            }
+        }
+    }
+
+    void clearDiagnostics(){
+        diagnosticMarks.forEach(text.getHighlighter()::removeHighlight);
+        diagnosticMarks.clear();
+    }
+
+    void showDiagnostics(List<PascalStudio.Problem> problems){
+        clearDiagnostics();
+        Element lines=doc.getDefaultRootElement();
+        String source=source();
+        for(PascalStudio.Problem problem:problems){
+            if(!problem.file().equals(path)||problem.line()<1||problem.line()>lines.getElementCount())continue;
+            Element line=lines.getElement(problem.line()-1);
+            int limit=Math.min(source.length(),line.getEndOffset()-1);
+            int start=Math.min(limit, line.getStartOffset()+Math.max(0,problem.column()-1));
+            if(start==limit&&start>line.getStartOffset())start--;
+            int end=start;
+            while(end<limit&&Character.isJavaIdentifierPart(source.charAt(end)))end++;
+            if(end==start)end=Math.min(source.length(),start+1);
+            if(end<=start)continue;
+            String message=problem.message().toLowerCase(Locale.ROOT);
+            Color color=message.startsWith("warning:")?StudioTheme.GOLD:
+                message.startsWith("note:")?StudioTheme.DIM:StudioTheme.PINK;
+            try{
+                diagnosticMarks.add(text.getHighlighter().addHighlight(start,end,new Underline(color)));
+            }catch(BadLocationException ignored){}
+        }
+    }
     static AttributeSet ink(Color color){
         SimpleAttributeSet set=new SimpleAttributeSet(); StyleConstants.setForeground(set,color);return set;
     }
@@ -81,6 +132,7 @@ final class SourceEditor extends JPanel {
             public void changedUpdate(DocumentEvent e){}
             void changed(){
                 dirty=true;
+                clearDiagnostics();
                 if(doc.getLength()==0){
                     symbols.clear();
                     insight.symbols.clear();
@@ -100,14 +152,34 @@ final class SourceEditor extends JPanel {
             text.replaceSelection("\n"+m.group()+(line.matches("(?i).*\\b(begin|then|do|repeat|of)\\s*$")?"  ":""));
         });
         ToolTipManager.sharedInstance().registerComponent(text);
-        suggestions.setFocusable(false);choices.setFocusable(false);suggestions.add(choices);
+        suggestions.setFocusable(false);
+        suggestions.setBackground(StudioTheme.PANEL);
+        suggestions.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(StudioTheme.LINE),StudioTheme.pad(4,4)));
+        choices.setFocusable(false);
+        choices.setFixedCellHeight(29);
+        choices.setCellRenderer((list,name,index,selected,focus)->{
+            Color background=selected?StudioTheme.c(0x304c55):StudioTheme.PANEL;
+            JPanel row=StudioTheme.panel(new BorderLayout(12,0),background);
+            row.setBorder(StudioTheme.pad(3,8));
+            PascalInsight.Symbol symbol=insight.lookup(name,text.getCaretPosition(),completionOwner);
+            String kind=symbol==null?"Keyword":symbol.offset()<0?"RTL":
+                symbol.owner().isEmpty()?"Declaration":"Field";
+            JLabel title=StudioTheme.label(name,selected?StudioTheme.MINT:StudioTheme.INK,13);
+            title.setFont(StudioTheme.mono(13));
+            title.setIcon(StudioTheme.icon("file",symbol==null?StudioTheme.DIM:StudioTheme.MINT));
+            row.add(title,BorderLayout.WEST);
+            row.add(StudioTheme.label(kind,StudioTheme.DIM,11),BorderLayout.EAST);
+            return row;
+        });
+        suggestions.add(choices);
         choices.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){accept();}});
         javax.swing.Timer offer=new javax.swing.Timer(190,e->showChoices(false));offer.setRepeats(false);
         text.addKeyListener(new KeyAdapter(){
             public void keyTyped(KeyEvent e){if(Character.isLetterOrDigit(e.getKeyChar())||e.getKeyChar()=='.')offer.restart();}
             public void keyPressed(KeyEvent e){if(!suggestions.isVisible())return;
                 switch(e.getKeyCode()){
-                    case KeyEvent.VK_DOWN,KeyEvent.VK_UP -> {int step=e.getKeyCode()==KeyEvent.VK_DOWN?1:-1;choices.setSelectedIndex(Math.max(0,Math.min(choices.getModel().getSize()-1,choices.getSelectedIndex()+step)));e.consume();}
+                    case KeyEvent.VK_DOWN,KeyEvent.VK_UP -> {int step=e.getKeyCode()==KeyEvent.VK_DOWN?1:-1;choices.setSelectedIndex(Math.max(0,Math.min(choices.getModel().getSize()-1,choices.getSelectedIndex()+step)));choices.ensureIndexIsVisible(choices.getSelectedIndex());e.consume();}
                     case KeyEvent.VK_TAB,KeyEvent.VK_ENTER -> {accept();e.consume();}
                     case KeyEvent.VK_ESCAPE -> {suggestions.setVisible(false);e.consume();}
                     default -> suggestions.setVisible(false);
@@ -193,7 +265,7 @@ final class SourceEditor extends JPanel {
         for(PascalInsight.Symbol sym:insight.symbols)if(sym.owner().equalsIgnoreCase(owner))names.add(sym.name());
         String[] matches=names.stream().filter(n->n.length()>prefix.length()&&n.regionMatches(true,0,prefix,0,prefix.length())).limit(10).toArray(String[]::new);
         suggestions.setVisible(false);if(matches.length==0)return;
-        choices.setListData(matches);choices.setSelectedIndex(0);replacementStart=start;
+        completionOwner=owner;choices.setListData(matches);choices.setSelectedIndex(0);replacementStart=start;
         try{Rectangle r=text.modelToView2D(end).getBounds();suggestions.show(text,r.x,r.y+r.height);}
         catch(BadLocationException ignored){}
     }

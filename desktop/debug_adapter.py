@@ -123,7 +123,10 @@ class DebugAdapter:
             self.generation += 1
             self.emit('running')
         elif event == 'output':
-            self.events.put(('output', body.get('output','')))
+            output = body.get('output', '')
+            if output.startswith('warning:') and output and not output.endswith('\n'):
+                output += '\n'
+            self.events.put(('output', output))
         elif event == 'exited':
             self.exit_code = body.get('exitCode', 0)
         elif event == 'terminated':

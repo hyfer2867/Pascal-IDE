@@ -24,6 +24,7 @@ public final class PascalStudio extends StudioTheme {
     final ProgramConsole terminal=new ProgramConsole(this::sendInput);
     final JButton saveButton=button("","save","Save",false,()->save(editor()));
     String lastProfile=RunProfiles.CURRENT;
+    final LiveProblems liveProblems=new LiveProblems(this);
     final DefaultListModel<Problem> problems=new DefaultListModel<>();
     final JList<Problem> problemList=new JList<>(problems);
     final JButton run=button("Run","run","Run · ⌃R",true,()->launch(false));
@@ -83,7 +84,11 @@ public final class PascalStudio extends StudioTheme {
             }});
         tree.addTreeWillExpandListener(new TreeWillExpandListener(){
             public void treeWillCollapse(TreeExpansionEvent e){}public void treeWillExpand(TreeExpansionEvent e){populate((DefaultMutableTreeNode)e.getPath().getLastPathComponent());}});
-        tree.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){if(e.getClickCount()==2)treeOpen();}});
+        tree.addMouseListener(new MouseAdapter(){
+            public void mousePressed(MouseEvent e){projectMenu(e);}
+            public void mouseReleased(MouseEvent e){projectMenu(e);}
+            public void mouseClicked(MouseEvent e){if(SwingUtilities.isLeftMouseButton(e)&&e.getClickCount()==2)treeOpen();}
+        });
         bind(tree,"ENTER",this::treeOpen);
         side.add(new JScrollPane(tree));outline.setToolTipText("Navigate to a declaration");
         outline.setMaximumRowCount(18);outline.addActionListener(e->{SourceEditor ed=editor();
@@ -99,7 +104,7 @@ public final class PascalStudio extends StudioTheme {
         tools.addTab("Console",icon("console",MINT),console);problemList.setFont(ui(13,false));problemList.setFixedCellHeight(30);
         problemList.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){if(e.getClickCount()==2)openProblem();}});
         bind(problemList,"ENTER",this::openProblem);JPanel diagnostics=panel(new BorderLayout(),PANEL);
-        diagnostics.add(label("Compiler errors, warnings and notes from the latest build. Double-click to open the source line.",DIM,12),BorderLayout.NORTH);
+        diagnostics.add(label("Live compiler diagnostics for the active file. Double-click to open the source line.",DIM,12),BorderLayout.NORTH);
         diagnostics.add(new JScrollPane(problemList));tools.addTab("Problems",diagnostics);tools.addTab("Debugger",debugLayout);
         tools.addChangeListener(e->{JPanel host=tools.getSelectedIndex()==2?debugConsole:console;
             if(transcript.getParent()!=host){host.add(transcript);host.revalidate();host.repaint();
@@ -108,7 +113,7 @@ public final class PascalStudio extends StudioTheme {
             if(RunProfiles.MANAGE.equals(choice)){profiles.picker.setSelectedItem(lastProfile);
                 SwingUtilities.invokeLater(this::editProfiles);}
             else if(choice!=null)lastProfile=choice;});
-        files.addChangeListener(e->refresh());horizontal=split(JSplitPane.HORIZONTAL_SPLIT,side,files,0);
+        files.addChangeListener(e->{refresh();liveProblems.schedule();});horizontal=split(JSplitPane.HORIZONTAL_SPLIT,side,files,0);
         horizontal.setDividerLocation(230);vertical=split(JSplitPane.VERTICAL_SPLIT,horizontal,tools,.75);shell.add(vertical);
         JPanel footer=panel(new BorderLayout(),PANEL);footer.setBorder(pad(5,14));footer.add(state,BorderLayout.WEST);
         footer.add(position,BorderLayout.EAST);shell.add(footer,BorderLayout.SOUTH);
@@ -167,7 +172,7 @@ public final class PascalStudio extends StudioTheme {
         saveButton.setEnabled(editor()!=null&&editor().dirty);
         terminal.setEditable(session!=null&&!paused);inspector.controls(debugging&&session!=null,paused);
     }
-    void addEditor(Path p,String s){SourceEditor ed=new SourceEditor(p,s,this::refresh);files.addTab(ed.name(),icon("file",MINT),ed);
+    void addEditor(Path p,String s){SourceEditor ed=new SourceEditor(p,s,this::refresh);liveProblems.watch(ed);files.addTab(ed.name(),icon("file",MINT),ed);
         files.setSelectedComponent(ed);ed.text.requestFocusInWindow();refresh();}
     void open(Path p){p=p.toAbsolutePath().normalize();for(int i=0;i<files.getTabCount();i++){
         if(p.equals(((SourceEditor)files.getComponentAt(i)).path)){files.setSelectedIndex(i);return;}}
@@ -177,6 +182,74 @@ public final class PascalStudio extends StudioTheme {
         try{if(ed.dirty)Files.writeString(ed.path,ed.source());ed.dirty=false;
             files.setTitleAt(files.indexOfComponent(ed),ed.name());refresh();return true;}catch(IOException e){error(e);return false;}}
     void editProfiles(){try{profiles.edit(this,editor()==null?null:editor().path);}catch(IOException e){error(e);}}
+    void projectMenu(MouseEvent event){
+        if(!event.isPopupTrigger())return;
+        TreePath clicked=tree.getPathForLocation(event.getX(),event.getY());
+        tree.setSelectionPath(clicked);
+        Path path=folder;
+        if(clicked!=null&&((DefaultMutableTreeNode)clicked.getLastPathComponent()).getUserObject() instanceof Path item)
+            path=item;
+        Path selected=path;
+        Path directory=Files.isDirectory(path)?path:path.getParent();
+        JPopupMenu popup=new JPopupMenu();
+        JMenu create=new JMenu("New");
+        for(String kind:List.of("Pascal Program","Pascal Unit","Pascal Include","Text File","File","Directory")){
+            menu(create,kind,null,()->{
+                String name=JOptionPane.showInputDialog(this,"Name",kind,JOptionPane.PLAIN_MESSAGE);
+                if(name!=null)try{createFile(directory,kind,name.trim());}catch(IOException|InvalidPathException e){error(e);}
+            });
+        }
+        popup.add(create);
+        if(Files.isRegularFile(selected))popup.add("Open").addActionListener(e->open(selected));
+        popup.add("Reveal in Finder").addActionListener(e->{
+            try{Desktop.getDesktop().browseFileDirectory(selected.toFile());}
+            catch(UnsupportedOperationException ex){error(ex);}
+        });
+        popup.add("Copy Path").addActionListener(e->Toolkit.getDefaultToolkit().getSystemClipboard()
+            .setContents(new java.awt.datatransfer.StringSelection(selected.toString()),null));
+        if(!selected.equals(folder)){
+            popup.addSeparator();
+            popup.add("Rename…").addActionListener(e->renameProjectItem(selected));
+            popup.add("Move to Trash…").addActionListener(e->trashProjectItem(selected));
+        }
+        popup.show(tree,event.getX(),event.getY());
+    }
+    List<SourceEditor> editorsUnder(Path path){
+        List<SourceEditor> matches=new ArrayList<>();
+        for(Component component:files.getComponents())
+            if(component instanceof SourceEditor ed&&ed.path!=null&&ed.path.startsWith(path))matches.add(ed);
+        return matches;
+    }
+    void renameProjectItem(Path path){
+        String name=JOptionPane.showInputDialog(this,"New name",path.getFileName().toString());
+        if(name==null||name.equals(path.getFileName().toString()))return;
+        try{
+            validateProjectName(name);
+            Path destination=path.resolveSibling(name);
+            List<SourceEditor> affected=editorsUnder(path);
+            Files.move(path,destination);
+            for(SourceEditor ed:affected){
+                ed.path=destination.resolve(path.relativize(ed.path));
+                files.setTitleAt(files.indexOfComponent(ed),ed.name()+(ed.dirty?"  •":""));
+            }
+            revealProjectItem(destination);
+            refresh();
+        }catch(IOException|InvalidPathException e){error(e);}
+    }
+    void trashProjectItem(Path path){
+        if(JOptionPane.showConfirmDialog(this,"Move "+path.getFileName()+" to Trash?","Move to Trash",
+                JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+        List<SourceEditor> affected=editorsUnder(path);
+        for(SourceEditor ed:affected)if(ed.dirty&&!save(ed))return;
+        try{
+            if(!Desktop.getDesktop().moveToTrash(path.toFile()))throw new IOException("Could not move item to Trash.");
+            affected.forEach(files::remove);
+            reload();
+        }catch(IOException|UnsupportedOperationException e){error(e);}
+    }
+    static void validateProjectName(String name)throws IOException{
+        if(name.isBlank()||name.contains("/")||name.startsWith("."))throw new IOException("Enter a visible file or directory name.");
+    }
     void newFile(){
         JComboBox<String> kind=new JComboBox<>(new String[]{"Pascal Program","Pascal Unit","Pascal Include","Text File","File","Directory"});
         JTextField name=new JTextField(22);JPanel form=new JPanel(new GridLayout(0,1,0,4));form.add(new JLabel("Type"));form.add(kind);form.add(new JLabel("Name"));form.add(name);
@@ -186,7 +259,7 @@ public final class PascalStudio extends StudioTheme {
         try{createFile(dir,(String)kind.getSelectedItem(),name.getText().trim());}catch(IOException|InvalidPathException e){error(e);}
     }
     void createFile(Path dir,String kind,String name)throws IOException{
-        if(name.isBlank()||name.equals(".")||name.equals("..")||name.contains("/")||name.startsWith("."))throw new IOException("Enter a visible file or directory name.");
+        validateProjectName(name);
         String suffix=switch(kind){case "Pascal Program","Pascal Unit"->".pas";case "Pascal Include"->".inc";case "Text File"->".txt";default->"";};
         if(!name.contains("."))name+=suffix;
         Path p=dir.resolve(name);String id=name.replaceFirst("\\..*$","").replaceAll("[^A-Za-z0-9_]","_");
@@ -194,13 +267,16 @@ public final class PascalStudio extends StudioTheme {
         if(kind.equals("Directory"))Files.createDirectory(p);
         else{String template=switch(kind){case "Pascal Program"->"program "+id+";\nbegin\nend.\n";case "Pascal Unit"->"unit "+id+";\ninterface\nimplementation\nend.\n";default->"";};
             Files.writeString(p,template,StandardOpenOption.CREATE_NEW);}
+        revealProjectItem(p);
+        if(Files.isRegularFile(p))open(p);
+    }
+    void revealProjectItem(Path p){
         reload();DefaultMutableTreeNode node=(DefaultMutableTreeNode)tree.getModel().getRoot();
         for(Path part:folder.relativize(p)){populate(node);DefaultMutableTreeNode found=null;
             for(int i=0;i<node.getChildCount();i++){DefaultMutableTreeNode child=(DefaultMutableTreeNode)node.getChildAt(i);
                 if(child.getUserObject() instanceof Path fp&&fp.getFileName().equals(part)){found=child;break;}}
             if(found==null)break;node=found;}
         TreePath selection=new TreePath(node.getPath());tree.setSelectionPath(selection);tree.scrollPathToVisible(selection);
-        if(Files.isRegularFile(p))open(p);
     }
     void showHelp(){
         StringBuilder text=new StringBuilder("KEYBOARD SHORTCUTS\n\n");
@@ -226,6 +302,12 @@ public final class PascalStudio extends StudioTheme {
                 DefaultMutableTreeNode child=new DefaultMutableTreeNode(p);if(Files.isDirectory(p))child.add(new DefaultMutableTreeNode("…"));node.add(child);});
         }catch(IOException e){state.setText("Folder unavailable: "+dir.getFileName());}}
     void treeOpen(){Object item=tree.getLastSelectedPathComponent();if(item instanceof DefaultMutableTreeNode n&&n.getUserObject() instanceof Path p&&Files.isRegularFile(p))open(p);}
+    void showProblems(List<Problem> diagnostics){
+        problems.clear();
+        diagnostics.forEach(problems::addElement);
+        if(editor()!=null)editor().showDiagnostics(diagnostics);
+        tools.setTitleAt(1,diagnostics.isEmpty()?"Problems":"Problems · "+diagnostics.size());
+    }
     void openProblem(){Problem p=problemList.getSelectedValue();if(p!=null){open(p.file());if(editor()!=null&&p.file().equals(editor().path))editor().jump(p.line(),p.column());}}
     void find(){SourceEditor ed=editor();if(ed==null)return;String query=JOptionPane.showInputDialog(this,"Find in "+ed.name(),ed.text.getSelectedText());
         if(query==null||query.isEmpty())return;String s=ed.source().toLowerCase(Locale.ROOT);String q=query.toLowerCase(Locale.ROOT);
@@ -278,7 +360,8 @@ public final class PascalStudio extends StudioTheme {
                 boolean success=Integer.valueOf(0).equals(exitCode);
                 state.setForeground(interrupted?GOLD:success?MINT:PINK);
                 state.setText(interrupted?"Stopped":success?"Finished · exit code 0":exitCode==null?"Launch failed":"Failed · exit code "+exitCode);
-                if(!success&&!interrupted&&!problems.isEmpty())tools.setSelectedIndex(1);});
+                if(!success&&!interrupted&&!problems.isEmpty())tools.setSelectedIndex(1);
+                liveProblems.schedule();});
         },"pascal-session").start();
     }
     void event(String record){
