@@ -5,7 +5,7 @@ import javax.swing.border.*;
 
 class StudioTheme extends JFrame {
     StudioTheme(String title){super(title);}
-    static final Color BG=c(0x171b22), PANEL=c(0x20252d), TOP=c(0x272d36), LINE=c(0x353c47),
+    static final Color CHROME=c(0x151b21), BG=c(0x192129), PANEL=c(0x202b34), TOP=c(0x293640), LINE=c(0x394751),
         INK=c(0xe4e9ef), DIM=c(0xa6b1c0), MINT=c(0x83dbc7), GOLD=c(0xe5b781), PINK=c(0xdf888d);
     static Color c(int rgb){ return new Color(rgb); }
     static Font ui(int size, boolean bold){return new Font("SansSerif",bold?Font.BOLD:Font.PLAIN,size);}
@@ -13,6 +13,65 @@ class StudioTheme extends JFrame {
     static JPanel panel(LayoutManager layout, Color color){
         JPanel p=new JPanel(layout); p.setBackground(color); return p;
     }
+    static JPanel roundedPanel(LayoutManager layout, Color color) {
+        JPanel panel = new JPanel(layout) {
+            @Override protected void paintComponent(Graphics graphics) {
+                fillRounded(graphics, color, 0, 0, getWidth(), getHeight(), 16);
+            }
+
+            @Override protected void paintChildren(Graphics graphics) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.clip(new RoundRectangle2D.Double(0, 0, getWidth(), getHeight(), 16, 16));
+                super.paintChildren(g);
+                g.dispose();
+            }
+        };
+        panel.setOpaque(false);
+        return panel;
+    }
+
+    static void fillRounded(Graphics graphics, Color color, int x, int y, int width, int height, int arc) {
+        Graphics2D g = (Graphics2D) graphics.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(color);
+        g.fillRoundRect(x, y, width, height, arc, arc);
+        g.dispose();
+    }
+
+    static void stylePicker(JComboBox<?> picker) {
+        picker.setOpaque(false);
+        picker.setFont(ui(12, false));
+        picker.setForeground(INK);
+        picker.setUI(new javax.swing.plaf.basic.BasicComboBoxUI() {
+            @Override public Dimension getPreferredSize(JComponent component) {
+                Dimension size = super.getPreferredSize(component);
+                return new Dimension(size.width + 10, Math.max(32, size.height));
+            }
+
+            @Override protected JButton createArrowButton() {
+                JButton arrow = new JButton(icon("chevron", DIM));
+                arrow.setBorder(pad(0, 7));
+                arrow.setOpaque(false);
+                arrow.setContentAreaFilled(false);
+                return arrow;
+            }
+
+            @Override public void paint(Graphics graphics, JComponent component) {
+                fillRounded(graphics, comboBox.hasFocus() ? LINE : TOP,
+                    0, 0, component.getWidth(), component.getHeight(), 13);
+                super.paint(graphics, component);
+            }
+
+            @Override public void paintCurrentValueBackground(Graphics graphics, Rectangle bounds, boolean focused) {}
+
+            @Override public void paintCurrentValue(Graphics graphics, Rectangle bounds, boolean focused) {
+                bounds.x += 9;
+                bounds.width = Math.max(0, bounds.width - 9);
+                super.paintCurrentValue(graphics, bounds, false);
+            }
+        });
+    }
+
     static JLabel label(String s, Color color, int size){
         JLabel l=new JLabel(s); l.setForeground(color); l.setFont(ui(size,false)); return l;
     }
@@ -64,7 +123,62 @@ class StudioTheme extends JFrame {
             g.translate(x,y);g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
             g.setColor(color);g.setStroke(new BasicStroke(1.55f,BasicStroke.CAP_ROUND,BasicStroke.JOIN_ROUND));
             switch(key){
-            case "run" -> g.fillPolygon(new int[]{5,15,5},new int[]{3,9,15},3);
+            case "run" -> {
+                Path2D play = new Path2D.Double();
+                play.moveTo(5, 3);play.lineTo(15, 9);play.lineTo(5, 15);play.closePath();
+                g.draw(play);
+            }
+            case "find-up","find-down" -> {
+                int tip=key.equals("find-up")?5:13;
+                g.drawLine(9,4,9,14);g.drawLine(5,9,9,tip);g.drawLine(9,tip,13,9);
+            }
+            case "dismiss" -> {g.drawLine(5,5,13,13);g.drawLine(13,5,5,13);}
+            case "replace" -> {
+                g.drawLine(4,3,4,8);g.drawArc(4,5,8,7,180,90);
+                g.drawLine(8,12,15,12);g.drawLine(12,9,15,12);g.drawLine(15,12,12,15);
+            }
+            case "field-list" -> {for(int row=4;row<=14;row+=5){g.fillOval(2,row-1,3,3);g.drawLine(8,row,15,row);}}
+            case "expand-right" -> {g.drawLine(7,5,11,9);g.drawLine(11,9,7,13);}
+            case "function-mark" -> {g.drawArc(8,3,6,6,60,120);g.drawLine(8,6,6,14);g.drawLine(4,14,6,14);g.drawLine(5,8,11,8);}
+            case "procedure-mark" -> {g.drawLine(6,5,2,9);g.drawLine(2,9,6,13);g.drawLine(12,5,16,9);g.drawLine(16,9,12,13);}
+            case "chevron" -> {g.drawLine(5,7,9,11);g.drawLine(9,11,13,7);}
+            case "tool-run" -> {
+                Path2D play=new Path2D.Double();
+                play.moveTo(6,3);play.lineTo(15,9);play.lineTo(6,15);play.closePath();
+                g.draw(play);g.drawLine(2,6,2,12);
+            }
+            case "tool-problems" -> {
+                g.drawRoundRect(3,2,12,14,4,4);
+                g.drawLine(9,5,9,9);g.fill(new Ellipse2D.Double(8,11,2,2));
+            }
+            case "tool-debug" -> {
+                g.drawRoundRect(5,5,8,11,5,5);
+                g.drawLine(6,2,8,5);g.drawLine(12,2,10,5);
+                g.drawLine(9,8,9,13);
+                for(int leg=7;leg<=13;leg+=3){g.drawLine(2,leg,5,leg);g.drawLine(13,leg,16,leg);}
+            }
+            case "pause" -> {
+                g.fillRoundRect(4,3,3,12,2,2);
+                g.fillRoundRect(11,3,3,12,2,2);
+            }
+            case "step-over" -> {
+                g.drawArc(3,5,12,10,0,180);
+                g.drawLine(15,10,12,8);g.drawLine(15,10,16,6);
+                g.fillOval(8,13,2,2);
+            }
+            case "step-into", "step-out" -> {
+                boolean into=key.equals("step-into");
+                int tip=into?12:4;
+                int wing=8;
+                g.drawLine(9,4,9,12);
+                g.drawLine(9,tip,5,wing);g.drawLine(9,tip,13,wing);
+                g.fillOval(8,15,2,2);
+            }
+            case "help" -> {
+                g.drawOval(2,2,14,14);
+                g.drawArc(6,5,6,5,-70,240);
+                g.drawLine(9,10,9,11);g.fillOval(8,13,2,2);
+            }
             case "stop" -> g.fillRoundRect(4,4,10,10,3,3);
             case "folder" -> {g.drawRoundRect(2,5,14,10,3,3);g.drawLine(3,3,8,3);}
             case "file" -> {g.drawRoundRect(4,2,10,14,2,2);g.drawLine(7,7,11,7);g.drawLine(7,10,10,10);}
@@ -85,14 +199,16 @@ class StudioTheme extends JFrame {
                 Graphics2D g=(Graphics2D)graphics.create();
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
                 Color base=primary?MINT:StudioTheme.TOP;
-                g.setColor(!isEnabled()?PANEL:getModel().isRollover()?base.brighter():base);
-                g.fillRoundRect(0,0,getWidth(),getHeight(),10,10);
-                if(isFocusOwner()){g.setColor(GOLD);g.drawRoundRect(1,1,getWidth()-3,getHeight()-3,9,9);}
+                Color fill = !isEnabled() ? PANEL : getModel().isPressed() ? base.darker()
+                    : getModel().isRollover() ? (primary ? c(0xa6eadb) : LINE) : base;
+                g.setColor(fill);
+                g.fillRoundRect(0,0,getWidth(),getHeight(),13,13);
+                if(isFocusOwner()){g.setColor(GOLD);g.drawRoundRect(1,1,getWidth()-3,getHeight()-3,12,12);}
                 g.dispose();super.paintComponent(graphics);
             }
         };
         b.setContentAreaFilled(false);b.setFocusPainted(false);b.setRolloverEnabled(true);
-        b.setBorder(pad(7,name.isEmpty()?7:11));b.setFont(ui(12,true));
+        b.setBorder(pad(7,name.isEmpty()?8:13));b.setFont(ui(12,true));
         b.setForeground(primary?BG:INK);if(symbol!=null)b.setIcon(icon(symbol,primary?BG:DIM));
         b.setToolTipText(tip);b.getAccessibleContext().setAccessibleName(tip);
         b.addActionListener(e->action.run());return b;

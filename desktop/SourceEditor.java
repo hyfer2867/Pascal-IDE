@@ -15,7 +15,12 @@ final class SourceEditor extends JPanel {
     static final Pattern TOKENS=Pattern.compile("(?is)(//[^\\n]*|\\{.*?(?:}|$)|\\(\\*.*?(?:\\*\\)|$))|('(?:''|[^'\\n])*'?)|\\b("+WORDS.replace(" ","|")+")\\b|\\b(\\d+)\\b");
     static final Pattern DECL=Pattern.compile("(?im)^\\h*(?:function|procedure|program|unit|constructor|destructor)\\h+([\\w.]+)");
     final PascalInsight insight=new PascalInsight();
-    final Map<String,String> runtime=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    private static final Pattern IDENTIFIER=Pattern.compile("[A-Za-z_][A-Za-z_0-9]*");
+    private Position executionPosition;
+    private String codeWithoutComments="";
+    String structureSource(){return codeWithoutComments;}
+    private Map<String,Integer> recentVariableUses=Map.of();
+    private final Map<String,String> runtime=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     final JPopupMenu suggestions=new JPopupMenu();
     final JList<String> choices=new JList<>();
     int replacementStart;
@@ -24,24 +29,32 @@ final class SourceEditor extends JPanel {
     final JTextPane text=new JTextPane(){
         @Override protected void paintComponent(Graphics graphics){
             super.paintComponent(graphics);
+            int guideX=getInsets().left-3;
+            graphics.setColor(StudioTheme.LINE);
+            graphics.drawLine(guideX,0,guideX,getHeight()-1);
             if(PascalStudio.pascal(path))paintIndentGuides(graphics);
+            paintRuntimeValues(graphics);
         }
+        @Override public JToolTip createToolTip(){return new DocumentationTip(this);}
         public String getToolTipText(MouseEvent e){return helpAt(viewToModel2D(e.getPoint()));}
         public boolean getScrollableTracksViewportWidth(){
             return getUI().getPreferredSize(this).width <= getParent().getWidth();
         }
     };
+    final EditorSearch search;
     final StyledDocument doc=text.getStyledDocument();
     final List<Position> breaks=new ArrayList<>();
     final Map<String,Integer> symbols=new LinkedHashMap<>();
     final UndoManager undo=new UndoManager();
     final JComponent gutter;
+    CompoundEdit searchEdit;
     boolean dirty, styling;
     Object execution;
     private final List<Object> diagnosticMarks=new ArrayList<>();
 
     private static final class Underline extends DefaultHighlighter.DefaultHighlightPainter {
-        Underline(Color color){super(color);}
+        final String message;
+        Underline(Color color,String message){super(color);this.message=message;}
 
         @Override public Shape paintLayer(Graphics graphics,int start,int end,Shape bounds,
                 JTextComponent component,View view){
@@ -84,7 +97,7 @@ final class SourceEditor extends JPanel {
             Color color=message.startsWith("warning:")?StudioTheme.GOLD:
                 message.startsWith("note:")?StudioTheme.DIM:StudioTheme.PINK;
             try{
-                diagnosticMarks.add(text.getHighlighter().addHighlight(start,end,new Underline(color)));
+                diagnosticMarks.add(text.getHighlighter().addHighlight(start,end,new Underline(color,problem.message())));
             }catch(BadLocationException ignored){}
         }
     }
@@ -97,6 +110,7 @@ final class SourceEditor extends JPanel {
         text.setBackground(StudioTheme.BG);text.setForeground(StudioTheme.INK);text.setCaretColor(StudioTheme.MINT);
         text.setSelectionColor(StudioTheme.c(0x39516a));text.setSelectedTextColor(Color.WHITE);
         text.setText(content);text.setCaretPosition(0);
+        search=new EditorSearch(this);add(search,BorderLayout.NORTH);
         JScrollPane scroll=new JScrollPane(text);
         gutter=new JComponent(){
             public Dimension getPreferredSize(){return new Dimension(59,text.getPreferredSize().height);}
@@ -130,7 +144,7 @@ final class SourceEditor extends JPanel {
         scroll.setRowHeaderView(gutter);add(scroll);
         javax.swing.Timer timer=new javax.swing.Timer(100,e->{highlight();gutter.revalidate();gutter.repaint();update.run();});
         timer.setRepeats(false);
-        doc.addUndoableEditListener(e->{if(!styling)undo.addEdit(e.getEdit());});
+        doc.addUndoableEditListener(e->{if(!styling){if(searchEdit!=null)searchEdit.addEdit(e.getEdit());else undo.addEdit(e.getEdit());}});
         doc.addDocumentListener(new DocumentListener(){
             public void insertUpdate(DocumentEvent e){changed();}public void removeUpdate(DocumentEvent e){changed();}
             public void changedUpdate(DocumentEvent e){}
@@ -149,8 +163,9 @@ final class SourceEditor extends JPanel {
         text.addCaretListener(e->{gutter.repaint();update.run();});
         key("meta C",text::copy);key("meta X",text::cut);key("meta V",text::paste);key("meta A",text::selectAll);
         key("meta Y",()->{if(undo.canUndo())undo.undo();});key("meta Z",()->{if(undo.canUndo())undo.undo();});key("meta shift Z",()->{if(undo.canRedo())undo.redo();});
-        key("TAB",()->text.replaceSelection("  "));
+        key("TAB",()->text.replaceSelection(" ".repeat(indentWidth)));
         key("ENTER",this::insertNewline);
+        key("BACK_SPACE",this::backspace);
         key("meta D",this::duplicateLineOrSelection);
         ToolTipManager.sharedInstance().registerComponent(text);
         suggestions.setFocusable(false);
@@ -193,6 +208,32 @@ final class SourceEditor extends JPanel {
         "(?is)//[^\\r\\n]*|\\{[^}]*+}?|\\(\\*.*?(?:\\*\\)|\\z)|'(?:''|[^'\\r\\n])*+'?|\\b(begin|case|record|try|asm|end)\\b");
     private static final Pattern INDENT=Pattern.compile("^[ \\t]*");
 
+    static int indentWidth=Math.max(1,Math.min(8,java.util.prefs.Preferences.userNodeForPackage(SourceEditor.class).getInt("indentWidth",2)));
+
+    private void backspace(){
+        int caret=text.getCaretPosition();
+        Element lines=doc.getDefaultRootElement();
+        Element line=lines.getElement(lines.getElementIndex(caret));
+        int start=line.getStartOffset();
+        if(text.getSelectionStart()==text.getSelectionEnd()&&caret>start){
+            try{
+                int end=Math.min(doc.getLength(),line.getEndOffset());
+                String content=doc.getText(start,end-start);
+                if(content.isBlank()){
+                    int column=0,target=start;
+                    for(int i=0;i<caret-start;i++){
+                        if(column%indentWidth==0)target=start+i;
+                        column+=content.charAt(i)=='\t'?indentWidth-column%indentWidth:1;
+                    }
+                    doc.remove(target,caret-target);
+                    return;
+                }
+            }catch(BadLocationException ex){throw new IllegalStateException(ex);}
+        }
+        Action delete=text.getActionMap().get(DefaultEditorKit.deletePrevCharAction);
+        delete.actionPerformed(new ActionEvent(text,ActionEvent.ACTION_PERFORMED,"backspace"));
+    }
+
     private void insertNewline(){
         String source=source();
         int caret=text.getSelectionStart();
@@ -200,7 +241,7 @@ final class SourceEditor extends JPanel {
         String before=source.substring(lineStart,caret);
         String indent=indentOf(before);
         String newline="\n"+indent;
-        if(before.matches("(?i).*\\b(begin|then|do|repeat|of)\\h*$"))newline+="  ";
+        if(before.matches("(?i).*\\b(begin|then|do|repeat|of)\\h*$"))newline+=" ".repeat(indentWidth);
         if(PascalStudio.pascal(path)&&text.getSelectionEnd()==caret&&
                 before.matches("(?i).*\\bbegin\\h*$")&&
                 source.substring(caret,nextLineEnd(source,caret)).isBlank()){
@@ -255,28 +296,91 @@ final class SourceEditor extends JPanel {
         text.setCaretPosition(lineEnd+1+start-lineStart);
     }
 
+    record IndentGuide(int headerLine,int column,int lastLine){}
+    private List<IndentGuide> indentGuides=List.of();
+
+    static List<IndentGuide> findIndentGuides(String clean){
+        record Level(int headerLine,int column,int bodyIndent){}
+        String[] lines=clean.split("\n",-1);
+        var guides=new ArrayList<IndentGuide>();
+        var levels=new ArrayDeque<Level>();
+        int previousLine=-1,previousIndent=0;
+        int delimiterDepth=0,continuationBase=0,continuationIndent=-1;
+        for(int i=0;i<lines.length;i++){
+            String line=lines[i];
+            if(line.isBlank())continue;
+            int leading=indentOf(line).length();
+            int indent=leading;
+            if(delimiterDepth>0&&indent>continuationBase){
+                if(continuationIndent<0)continuationIndent=indent;
+                indent=continuationIndent;
+            }
+            while(!levels.isEmpty()&&indent<levels.peek().bodyIndent()){
+                Level level=levels.pop();
+                guides.add(new IndentGuide(level.headerLine(),level.column(),previousLine));
+            }
+            if(previousLine>=0&&indent>previousIndent){
+                levels.push(new Level(previousLine,previousIndent,indent));
+            }
+            for(int j=leading;j<line.length();j++){
+                char character=line.charAt(j);
+                if(character=='('||character=='['){
+                    if(delimiterDepth==0){
+                        continuationBase=indent;
+                        continuationIndent=-1;
+                    }
+                    delimiterDepth++;
+                }else if((character==')'||character==']')&&delimiterDepth>0){
+                    delimiterDepth--;
+                }
+            }
+            previousLine=i;
+            previousIndent=indent;
+        }
+        for(Level level:levels){
+            guides.add(new IndentGuide(level.headerLine(),level.column(),previousLine));
+        }
+        // An explicit Pascal block survives comments, blank lines and changes in body alignment.
+        var open=new ArrayDeque<Integer>();
+        var endings=new HashMap<Integer,Integer>();
+        for(int i=0;i<lines.length;i++){
+            Matcher tokens=BLOCK_TOKENS.matcher(lines[i]);
+            while(tokens.find()){
+                String word=tokens.group(1);
+                if(word==null)continue;
+                if(word.equalsIgnoreCase("end")){
+                    if(!open.isEmpty()){
+                        int header=open.pop();
+                        if(i>header+1)endings.merge(header,i-1,Math::max);
+                    }
+                }else open.push(i);
+            }
+        }
+        guides.removeIf(guide->endings.containsKey(guide.headerLine()));
+        endings.forEach((header,last)->guides.add(new IndentGuide(header,indentOf(lines[header]).length(),last)));
+        return guides;
+    }
+
     private void paintIndentGuides(Graphics graphics){
         Rectangle clip=graphics.getClipBounds();
         if(clip==null)return;
         Element lines=doc.getDefaultRootElement();
         int first=lines.getElementIndex(text.viewToModel2D(new Point(0,clip.y)));
+        int last=lines.getElementIndex(text.viewToModel2D(new Point(0,clip.y+clip.height)));
         graphics.setColor(StudioTheme.LINE);
-        for(int index=first;index<lines.getElementCount();index++){
-            Element line=lines.getElement(index);
-            int start=line.getStartOffset();
+        for(IndentGuide guide:indentGuides){
+            if(guide.lastLine()<first||guide.headerLine()+1>last||guide.lastLine()>=lines.getElementCount())continue;
+            Element header=lines.getElement(guide.headerLine());
+            int anchor=Math.min(header.getEndOffset()-1,header.getStartOffset()+guide.column());
             try{
-                Rectangle2D startBox=text.modelToView2D(start);
-                if(startBox==null||startBox.getY()>clip.getMaxY())break;
-                String content=doc.getText(start,Math.min(doc.getLength()+1,line.getEndOffset())-start-1);
-                String indent=indentOf(content);
-                for(int column=0;column<indent.length();){
-                    Rectangle2D guide=text.modelToView2D(start+column);
-                    if(guide==null)break;
-                    int x=(int)guide.getX()-3;
-                    graphics.drawLine(x,(int)startBox.getY(),x,(int)Math.ceil(startBox.getMaxY()));
-                    column+=indent.charAt(column)=='\t'?1:2;
+                Rectangle2D start=text.modelToView2D(lines.getElement(guide.headerLine()+1).getStartOffset());
+                Rectangle2D end=text.modelToView2D(lines.getElement(guide.lastLine()).getStartOffset());
+                Rectangle2D column=text.modelToView2D(anchor);
+                if(start!=null&&end!=null&&column!=null){
+                    int x=(int)column.getX()-3;
+                    graphics.drawLine(x,(int)start.getY(),x,(int)Math.ceil(end.getMaxY())-1);
                 }
-            }catch(BadLocationException exception){break;}
+            }catch(BadLocationException ignored){}
         }
     }
 
@@ -296,13 +400,52 @@ final class SourceEditor extends JPanel {
             doc.setCharacterAttributes(0,s.length(),ink(StudioTheme.INK),true);
             Matcher m=TOKENS.matcher(s);
             while(m.find()){
-                Color c=m.group(1)!=null?StudioTheme.c(0x90a1ac):m.group(2)!=null?StudioTheme.MINT:m.group(3)!=null?StudioTheme.c(0xc5b5f7):StudioTheme.GOLD;
+                Color c=m.group(1)!=null?StudioTheme.c(0x90a1ac):m.group(2)!=null?StudioTheme.c(0x9bc28b):m.group(3)!=null?StudioTheme.INK:StudioTheme.GOLD;
                 doc.setCharacterAttributes(m.start(),m.end()-m.start(),ink(c),true);
                 if(m.group(1)!=null||m.group(2)!=null)for(int i=m.start();i<m.end();i++)if(clean.charAt(i)!='\n')clean.setCharAt(i,' ');
             }
-            insight.index(clean.toString());symbols.clear();m=DECL.matcher(clean);while(m.find())symbols.put(m.group(1),m.start(1));
+            codeWithoutComments=clean.toString();
+            indexRuntimeUses();
+            indentGuides=findIndentGuides(codeWithoutComments);
+            text.repaint();
+            insight.index(codeWithoutComments,s);
+            Matcher names=IDENTIFIER.matcher(clean);
+            while(names.find()){
+                String word=names.group();
+                PascalInsight.Symbol symbol=insight.lookup(word,names.end(),"");
+                String role=symbol==null?"":symbol.kind().toLowerCase(Locale.ROOT);
+                String spelling=word.toLowerCase(Locale.ROOT);
+                if((symbol==null||symbol.offset()<0)&&PascalInsight.BUILTIN_TYPES.contains(spelling))role="type";
+                Color color=switch(role){
+                    case "keyword" -> StudioTheme.c(0xcf8e6d);
+                    case "function","procedure","constructor","destructor","free pascal" -> StudioTheme.c(0x56a8f5);
+                    case "" -> null;
+                    case "type" -> StudioTheme.MINT;
+                    default -> StudioTheme.INK;
+                };
+                if(color!=null)doc.setCharacterAttributes(names.start(),names.end()-names.start(),ink(color),true);
+            }
+            symbols.clear();m=DECL.matcher(clean);while(m.find())symbols.put(m.group(1),m.start(1));
         }finally{styling=false;}
     }
+    void centerOnOffset(int offset){
+        // Apply after Swing has scrolled the caret and laid out the search bar.
+        SwingUtilities.invokeLater(()->{
+            if(offset>doc.getLength()||!(text.getParent() instanceof JViewport viewport))return;
+            try{
+                Rectangle2D location=text.modelToView2D(offset);
+                if(location==null)return;
+                Rectangle target=location.getBounds();
+                int height=viewport.getExtentSize().height;
+                if(height<=0)return;
+                int top=(int)Math.round(location.getCenterY()-height/2.0);
+                target.y=Math.max(0,Math.min(top,text.getHeight()-height));
+                target.height=height;
+                text.scrollRectToVisible(target);
+            }catch(BadLocationException ignored){}
+        });
+    }
+
     void jump(int line,int column){
         Element root=doc.getDefaultRootElement(),row=root.getElement(Math.max(0,Math.min(root.getElementCount()-1,line-1)));
         text.setCaretPosition(Math.min(row.getStartOffset()+Math.max(0,column-1),Math.min(doc.getLength(),row.getEndOffset()-1)));
@@ -314,14 +457,89 @@ final class SourceEditor extends JPanel {
             try{breaks.add(doc.createPosition(root.getElement(line).getStartOffset()));}catch(BadLocationException ignored){}}
         gutter.repaint();
     }
-    void clearExecution(){if(execution!=null)text.getHighlighter().removeHighlight(execution);execution=null;}
+    void clearRuntimeValues(){
+        runtime.clear();
+        text.repaint();
+    }
+
+    void setRuntimeValue(String name,String value){
+        runtime.put(name,value);
+        text.repaint();
+    }
+
+    private void indexRuntimeUses(){
+        if(executionPosition==null||doc.getLength()!=codeWithoutComments.length()){
+            recentVariableUses=Map.of();
+            return;
+        }
+        Element lines=doc.getDefaultRootElement();
+        int stoppedLine=lines.getElementIndex(executionPosition.getOffset());
+        int end=Math.min(codeWithoutComments.length(),lines.getElement(stoppedLine).getEndOffset());
+        Map<String,Integer> uses=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Matcher identifiers=IDENTIFIER.matcher(codeWithoutComments).region(0,end);
+        while(identifiers.find()){
+            int before=identifiers.start()-1;
+            while(before>=0&&Character.isWhitespace(codeWithoutComments.charAt(before)))before--;
+            if(before>=0&&codeWithoutComments.charAt(before)=='.')continue;
+            uses.put(identifiers.group(),lines.getElementIndex(identifiers.start()));
+        }
+        recentVariableUses=uses;
+    }
+
+    private void paintRuntimeValues(Graphics graphics){
+        if(runtime.isEmpty()||executionPosition==null)return;
+        Map<Integer,List<Map.Entry<String,String>>> onLine=new TreeMap<>();
+        for(var variable:runtime.entrySet()){
+            Integer row=recentVariableUses.get(variable.getKey());
+            if(row!=null)onLine.computeIfAbsent(row,key->new ArrayList<>()).add(variable);
+        }
+        Graphics2D g=(Graphics2D)graphics.create();
+        g.setFont(text.getFont().deriveFont(Font.ITALIC));
+        FontMetrics metrics=g.getFontMetrics();
+        Rectangle viewport=text.getVisibleRect();
+        Element lines=doc.getDefaultRootElement();
+        for(var entry:onLine.entrySet()){
+            Element line=lines.getElement(entry.getKey());
+            if(line==null)continue;
+            try{
+                Rectangle2D end=text.modelToView2D(Math.min(doc.getLength(),line.getEndOffset()-1));
+                if(end==null||end.getMaxY()<viewport.y||end.getY()>viewport.getMaxY())continue;
+                int x=(int)end.getMaxX()+14;
+                int baseline=(int)end.getY()+metrics.getAscent();
+                for(var variable:entry.getValue()){
+                    String label=variable.getKey()+": ";
+                    String value=variable.getValue().replaceAll("\\R"," ");
+                    if(value.length()>90)value=value.substring(0,89)+"…";
+                    int width=metrics.stringWidth(label+value);
+                    if(x+width>viewport.getMaxX()-4)break;
+                    g.setColor(StudioTheme.DIM);
+                    g.drawString(label,x,baseline);
+                    g.setColor(StudioTheme.GOLD);
+                    g.drawString(value,x+metrics.stringWidth(label),baseline);
+                    x+=width+14;
+                }
+            }catch(BadLocationException ignored){}
+        }
+        g.dispose();
+    }
+
+    void clearExecution(){
+        if(execution!=null)text.getHighlighter().removeHighlight(execution);
+        execution=null;
+        executionPosition=null;
+        recentVariableUses=Map.of();
+        clearRuntimeValues();
+    }
     void stopped(int line){
         clearExecution();
         Element lines=doc.getDefaultRootElement();
         if(doc.getLength()==0 || line<1 || line>lines.getElementCount())return;
         jump(line,1);
         Element row=lines.getElement(line-1);
-        try{execution=text.getHighlighter().addHighlight(row.getStartOffset(),Math.min(doc.getLength(),row.getEndOffset()),
+        try{
+            executionPosition=doc.createPosition(row.getStartOffset());
+            indexRuntimeUses();
+            execution=text.getHighlighter().addHighlight(row.getStartOffset(),Math.min(doc.getLength(),row.getEndOffset()),
                 new DefaultHighlighter.DefaultHighlightPainter(StudioTheme.c(0x30574e)));}catch(BadLocationException ignored){}
     }
     String receiver(String s,int start){
@@ -331,19 +549,40 @@ final class SourceEditor extends JPanel {
     }
     String helpAt(int at){
         if(!PascalStudio.pascal(path))return null;
-        String s=source();if(at<0||at>=s.length()||!Character.isJavaIdentifierPart(s.charAt(at)))return null;
-        int a=at,b=at;while(a>0&&Character.isJavaIdentifierPart(s.charAt(a-1)))a--;
+        String s=source();if(at<0||at>=s.length())return null;
+        String diagnostic=null;
+        for(Object mark:diagnosticMarks){
+            Highlighter.Highlight hit=(Highlighter.Highlight)mark;
+            if(at>=hit.getStartOffset()&&at<hit.getEndOffset()){
+                diagnostic=((Underline)hit.getPainter()).message;
+                break;
+            }
+        }
+        int a=at,b=at;
+        while(a>0&&Character.isJavaIdentifierPart(s.charAt(a-1)))a--;
         while(b<s.length()&&Character.isJavaIdentifierPart(s.charAt(b)))b++;
-        String name=s.substring(a,b),owner=receiver(s,a);PascalInsight.Symbol item=insight.lookup(name,b,owner);
-        String value=owner.isEmpty()?runtime.get(name):null;if(item==null&&value==null)return null;
-        return "<html><body style='padding:7px;width:280px'><b>"+PascalInsight.escape(item==null?name:item.signature())+"</b>"+
-            (item==null?"":"<p>"+PascalInsight.escape(item.description())+"</p>")+
-            (value==null?"":"<p>Paused value: <b>"+PascalInsight.escape(value)+"</b></p>")+
-            (item!=null&&item.offset()<0?"<small>Free Pascal · Language and RTL</small>":"")+"</body></html>";
+        boolean identifier=at<codeWithoutComments.length()&&Character.isJavaIdentifierPart(codeWithoutComments.charAt(at));
+        String name=s.substring(a,b),owner=identifier?receiver(s,a):"";
+        PascalInsight.Symbol item=identifier?insight.lookup(name,b,owner):null;
+        String value=identifier&&owner.isEmpty()?runtime.get(name):null;
+        if(item==null&&value==null&&diagnostic==null)return null;
+        if(identifier&&name.equalsIgnoreCase("record"))item=insight.recordKeywords.getOrDefault(a,item);
+        String location=item==null?"":item.offset()<0?(item.kind().equals("Keyword")?"Free Pascal · Language Reference":"Free Pascal · System"):
+            name()+" · line "+(doc.getDefaultRootElement().getElementIndex(item.offset())+1);
+        return DocumentationTip.content(item,name,value,diagnostic,location, item==null||item.type()==null?List.of():insight.recordFields.getOrDefault(item.type(),List.of()));
     }
     void documentation(){
-        String help=helpAt(text.getCaretPosition());if(help==null&&text.getCaretPosition()>0)help=helpAt(text.getCaretPosition()-1);
-        if(help!=null)JOptionPane.showMessageDialog(this,new JLabel(help),"Quick Documentation",JOptionPane.PLAIN_MESSAGE);
+        int at=text.getCaretPosition();
+        String help=helpAt(at);
+        if(help==null&&at>0)help=helpAt(at-1);
+        if(help==null)return;
+        JPopupMenu popup=new JPopupMenu();
+        popup.setBorder(BorderFactory.createEmptyBorder());
+        JToolTip tip=text.createToolTip();tip.setTipText(help);popup.add(tip);
+        try{
+            Rectangle r=text.modelToView2D(at).getBounds();
+            popup.show(text,r.x,r.y+r.height);
+        }catch(BadLocationException ignored){}
     }
     void complete(){showChoices(true);}
     void showChoices(boolean manual){

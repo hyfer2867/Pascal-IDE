@@ -17,28 +17,27 @@ public final class PascalStudio extends StudioTheme {
     final JTabbedPane files=tabs(), tools=tabs();
     final RunProfiles profiles=new RunProfiles();
     final DebugPane inspector=new DebugPane(this);
-    final JPanel side=panel(new BorderLayout(),PANEL);
-    final JLabel project=label("",INK,14), position=label("",DIM,11), state=label("Ready",MINT,11);
+    final JPanel side=roundedPanel(new BorderLayout(),PANEL);
+    final JLabel position=label("",DIM,11), state=label("Ready",MINT,11);
     final JTree tree=new JTree();
-    final JComboBox<String> outline=new JComboBox<>();
+    final FileStructure outline=new FileStructure(this::editor);
     final ProgramConsole terminal=new ProgramConsole(this::sendInput);
     final JButton saveButton=button("","save","Save",false,()->save(editor()));
     String lastProfile=RunProfiles.CURRENT;
     final LiveProblems liveProblems=new LiveProblems(this);
     final DefaultListModel<Problem> problems=new DefaultListModel<>();
     final JList<Problem> problemList=new JList<>(problems);
-    final JButton run=button("Run","run","Run · ⌃R",true,()->launch(false));
+    final JButton run=button("","run","Run · ⌃R",true,()->launch(false));
     final JButton debug=button("","debug","Debug · ⌃D",false,()->launch(true));
     final JButton stop=button("","stop","Stop",false,()->{interrupted=true;send("stop");});
     final JSplitPane horizontal,vertical;
     SourceEditor target;
     Process session;
     PrintWriter control;
-    boolean paused,debugging,updating;
+    boolean paused,debugging;
     String partial="";
     Integer exitCode;
     boolean interrupted;
-    final List<String> navigation=new ArrayList<>();
     static final Pattern DIAGNOSTIC=Pattern.compile("^(.+?)\\((\\d+),(\\d+)\\)\\s+(Error|Fatal|Warning|Note):\\s*(.*)",Pattern.CASE_INSENSITIVE);
     record Problem(Path file,int line,int column,String message){
         public String toString(){return file.getFileName()+"  ·  "+line+":"+column+"     "+message;}
@@ -48,11 +47,11 @@ public final class PascalStudio extends StudioTheme {
         JTabbedPane t=new JTabbedPane();t.setFont(ui(12,false));t.setForeground(INK);t.setBackground(PANEL);
         t.setUI(new BasicTabbedPaneUI(){
             protected void installDefaults(){super.installDefaults();tabInsets=new Insets(8,12,8,12);
-                contentBorderInsets=new Insets(1,0,0,0);tabAreaInsets=new Insets(0,0,0,0);selectedTabPadInsets=new Insets(0,0,0,0);}
+                contentBorderInsets=new Insets(1,0,0,0);tabAreaInsets=new Insets(4,5,4,5);selectedTabPadInsets=new Insets(0,0,0,0);}
             protected void paintTabBackground(Graphics g,int p,int i,int x,int y,int w,int h,boolean selected){
-                g.setColor(selected?BG:PANEL);g.fillRect(x,y,w,h);}
+                if(selected)fillRounded(g,StudioTheme.TOP,x+2,y+2,w-4,h-4,12);}
             protected void paintTabBorder(Graphics g,int p,int i,int x,int y,int w,int h,boolean selected){
-                if(selected){g.setColor(MINT);g.fillRect(x+8,y+h-2,w-16,2);}}
+                if(selected)fillRounded(g,MINT,x+12,y+h-5,w-24,2,2);}
             protected void paintContentBorder(Graphics g,int p,int i){}
         });return t;
     }
@@ -63,14 +62,24 @@ public final class PascalStudio extends StudioTheme {
         getRootPane().putClientProperty("apple.awt.windowTitleVisible",false);
         folder=initial.getParent();
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);setMinimumSize(new Dimension(690,460));setSize(1180,780);
-        JPanel shell=panel(new BorderLayout(0,1),LINE);setContentPane(shell);
-        JPanel header=panel(new BorderLayout(),PANEL);header.setBorder(new javax.swing.border.EmptyBorder(9,80,9,12));shell.add(header,BorderLayout.NORTH);
-        JPanel identity=row(PANEL);JLabel mark=label("  Pascal Studio",INK,16);mark.setFont(ui(16,true));mark.setIcon(icon("brand",MINT));identity.add(mark);
-        identity.add(label("   /   ",DIM,15));identity.add(project);header.add(identity,BorderLayout.WEST);
-        JPanel actions=row(PANEL);actions.add(button("","search","Go to File · ⇧⌘O",false,this::quickOpen));
-        actions.add(button("?",null,"Keyboard shortcuts and help",false,this::showHelp));saveButton.setIcon(icon("save",MINT));saveButton.setDisabledIcon(icon("save",DIM.darker()));actions.add(saveButton);actions.add(profiles.picker);actions.add(run);actions.add(debug);actions.add(stop);
+        JPanel shell=panel(new BorderLayout(0,5),CHROME);shell.setBorder(new javax.swing.border.EmptyBorder(0,8,2,8));setContentPane(shell);
+        JPanel header=panel(new BorderLayout(10,0),CHROME);header.setBorder(new javax.swing.border.EmptyBorder(8,72,5,4));shell.add(header,BorderLayout.NORTH);
+        JPanel identity=new JPanel(new FlowLayout(FlowLayout.LEFT,0,0));
+        identity.setOpaque(false);
+        JLabel emblem=label("",MINT,16);
+        emblem.setIcon(icon("brand",MINT));
+        emblem.setBorder(pad(4,5));
+        JPanel tile=roundedPanel(new BorderLayout(),c(0x263e40));tile.add(emblem);
+        identity.add(tile);
+        JLabel wordmark=label("Pascal",INK,18);
+        wordmark.setFont(ui(18,true));wordmark.setBorder(pad(0,7));identity.add(wordmark);
+        JLabel studio=label("Studio",DIM,18);studio.setFont(ui(18,false));identity.add(studio);
+        header.add(identity,BorderLayout.CENTER);
+        stylePicker(profiles.picker);
+        JPanel actions=row(CHROME);actions.add(button("","search","Go to File · ⇧⌘O",false,this::quickOpen));
+        actions.add(button("","help","Keyboard shortcuts and help",false,this::showHelp));saveButton.setIcon(icon("save",MINT));saveButton.setDisabledIcon(icon("save",DIM.darker()));actions.add(saveButton);actions.add(profiles.picker);actions.add(run);actions.add(debug);actions.add(stop);
         header.add(actions,BorderLayout.EAST);
-        JPanel sideHead=row(PANEL);sideHead.setBorder(pad(5,6));sideHead.add(label("Project",INK,14));
+        JPanel sideHead=row(PANEL);sideHead.setOpaque(false);sideHead.setBorder(pad(8,10));sideHead.add(label("Project",INK,14));
         sideHead.add(button("","folder","Open Folder",false,this::chooseFolder));
         JButton create=button("","plus","Create file or directory",false,this::newFile);sideHead.add(create);
         side.add(sideHead,BorderLayout.NORTH);tree.setRowHeight(29);tree.setRootVisible(true);tree.setShowsRootHandles(true);
@@ -90,18 +99,15 @@ public final class PascalStudio extends StudioTheme {
             public void mouseClicked(MouseEvent e){if(SwingUtilities.isLeftMouseButton(e)&&e.getClickCount()==2)treeOpen();}
         });
         bind(tree,"ENTER",this::treeOpen);
-        side.add(new JScrollPane(tree));outline.setToolTipText("Navigate to a declaration");
-        outline.setMaximumRowCount(18);outline.addActionListener(e->{SourceEditor ed=editor();
-            if(!updating&&ed!=null){Integer at=ed.symbols.get(outline.getSelectedItem());if(at!=null&&at<ed.doc.getLength()){ed.text.setCaretPosition(at);ed.text.requestFocusInWindow();}}});
-        JPanel outlineBox=panel(new BorderLayout(0,6),PANEL);outlineBox.setBorder(pad(12,10));
-        outlineBox.add(label("File Structure",DIM,11),BorderLayout.NORTH);outlineBox.add(outline);side.add(outlineBox,BorderLayout.SOUTH);
+        JScrollPane projectScroll=new JScrollPane(tree);projectScroll.setBackground(PANEL);projectScroll.setBorder(pad(0,6));side.add(projectScroll);
+        side.add(outline,BorderLayout.SOUTH);
         JPanel console=panel(new BorderLayout(0,1),LINE);
         terminal.setEditable(false);terminal.setFont(mono(12));terminal.setBackground(BG);
         terminal.setForeground(INK);terminal.setMargin(new Insets(9,12,9,12));terminal.reset("Run or debug a program to see its output here.\n");
         JScrollPane transcript=new JScrollPane(terminal);console.add(transcript);
         JPanel debugConsole=panel(new BorderLayout(),BG);
         JSplitPane debugLayout=split(JSplitPane.HORIZONTAL_SPLIT,inspector,debugConsole,.55);
-        tools.addTab("Console",icon("console",MINT),console);problemList.setFont(ui(13,false));problemList.setFixedCellHeight(30);
+        tools.addTab("Run",console);problemList.setFont(ui(13,false));problemList.setFixedCellHeight(30);
         problemList.addMouseListener(new MouseAdapter(){public void mouseClicked(MouseEvent e){if(e.getClickCount()==2)openProblem();}});
         bind(problemList,"ENTER",this::openProblem);JPanel diagnostics=panel(new BorderLayout(),PANEL);
         diagnostics.add(label("Live compiler diagnostics for the active file. Double-click to open the source line.",DIM,12),BorderLayout.NORTH);
@@ -113,10 +119,22 @@ public final class PascalStudio extends StudioTheme {
             if(RunProfiles.MANAGE.equals(choice)){profiles.picker.setSelectedItem(lastProfile);
                 SwingUtilities.invokeLater(this::editProfiles);}
             else if(choice!=null)lastProfile=choice;});
-        files.addChangeListener(e->{refresh();liveProblems.schedule();});horizontal=split(JSplitPane.HORIZONTAL_SPLIT,side,files,0);
-        horizontal.setDividerLocation(230);vertical=split(JSplitPane.VERTICAL_SPLIT,horizontal,tools,.75);shell.add(vertical);
-        JPanel footer=panel(new BorderLayout(),PANEL);footer.setBorder(pad(5,14));footer.add(state,BorderLayout.WEST);
-        footer.add(position,BorderLayout.EAST);shell.add(footer,BorderLayout.SOUTH);
+        files.addChangeListener(e->{refresh();liveProblems.schedule();});JPanel editorCard=roundedPanel(new BorderLayout(),PANEL);editorCard.add(files);
+        horizontal=split(JSplitPane.HORIZONTAL_SPLIT,side,editorCard,0);
+        horizontal.setDividerLocation(230);vertical=split(JSplitPane.VERTICAL_SPLIT,horizontal,new ToolWindowPanel(tools),.75);shell.add(vertical);
+        JPanel footer=panel(new BorderLayout(),CHROME);footer.setBorder(pad(4,8));footer.add(state,BorderLayout.WEST);
+        JPanel editorStatus=row(CHROME);
+        JComboBox<Integer> indentPicker=new JComboBox<>(new Integer[]{1,2,3,4,5,6,7,8});
+        indentPicker.setSelectedItem(SourceEditor.indentWidth);
+        indentPicker.setToolTipText("Indent width in spaces");
+        indentPicker.getAccessibleContext().setAccessibleName("Indent width in spaces");
+        indentPicker.addActionListener(event->{
+            SourceEditor.indentWidth=(Integer)indentPicker.getSelectedItem();
+            java.util.prefs.Preferences.userNodeForPackage(SourceEditor.class).putInt("indentWidth",SourceEditor.indentWidth);
+            liveProblems.schedule();
+        });
+        editorStatus.add(position);editorStatus.add(new JLabel("Spaces"));editorStatus.add(indentPicker);
+        footer.add(editorStatus,BorderLayout.EAST);shell.add(footer,BorderLayout.SOUTH);
         menus();reload();open(initial);updateControls();
         addWindowListener(new WindowAdapter(){public void windowClosing(WindowEvent e){
             for(int i=0;i<files.getTabCount();i++){SourceEditor ed=(SourceEditor)files.getComponentAt(i);if(ed.dirty&&!save(ed))return;}
@@ -125,11 +143,11 @@ public final class PascalStudio extends StudioTheme {
     }
     static JPanel row(Color c){return panel(new FlowLayout(FlowLayout.LEFT,5,0),c);}
     static JSplitPane split(int direction,Component a,Component b,double weight){
-        JSplitPane s=new JSplitPane(direction,a,b);s.setDividerSize(4);s.setResizeWeight(weight);s.setContinuousLayout(true);s.setBackground(LINE);
+        JSplitPane s=new JSplitPane(direction,a,b);s.setDividerSize(8);s.setResizeWeight(weight);s.setContinuousLayout(true);s.setBackground(CHROME);
         s.setUI(new javax.swing.plaf.basic.BasicSplitPaneUI(){
             public javax.swing.plaf.basic.BasicSplitPaneDivider createDefaultDivider(){
                 return new javax.swing.plaf.basic.BasicSplitPaneDivider(this){
-                    public void paint(Graphics g){g.setColor(LINE);g.fillRect(0,0,getWidth(),getHeight());}
+                    public void paint(Graphics g){g.setColor(CHROME);g.fillRect(0,0,getWidth(),getHeight());}
                 };
             }
         });return s;}
@@ -139,6 +157,8 @@ public final class PascalStudio extends StudioTheme {
         menu(file,"Open Project…","meta O",this::chooseFolder);menu(file,"New File","meta N",this::newFile);
         menu(file,"Save","meta S",()->save(editor()));menu(file,"Close Tab","meta W",()->{SourceEditor ed=editor();if(ed!=null&&confirm(ed))files.remove(ed);});
         menu(nav,"Go to File…","meta shift O",this::quickOpen);menu(nav,"Find…","meta F",this::find);
+        menu(nav,"File Structure","meta shift J",()->{if(!side.isVisible()){side.setVisible(true);horizontal.setDividerLocation(230);}outline.focusSearch();});
+        menu(nav,"Replace…","meta R",()->{if(editor()!=null)editor().search.open(true);});
         menu(nav,"Go to Line…","meta L",()->{SourceEditor ed=editor();if(ed!=null){String n=JOptionPane.showInputDialog(this,"Line number");try{ed.jump(Integer.parseInt(n),1);}catch(NumberFormatException ignored){}}});
         menu(nav,"Toggle Project","meta 1",()->{side.setVisible(!side.isVisible());horizontal.setDividerLocation(side.isVisible()?220:0);});
         menu(exec,"Run","ctrl R",()->launch(false));menu(exec,"Debug","ctrl D",()->launch(true));
@@ -159,12 +179,10 @@ public final class PascalStudio extends StudioTheme {
         c.getActionMap().put(key,new AbstractAction(){public void actionPerformed(ActionEvent e){fn.run();}});}
     SourceEditor editor(){return (SourceEditor)files.getSelectedComponent();}
     void refresh(){
-        SourceEditor ed=editor();if(ed==null){position.setText("");outline.removeAllItems();updateControls();return;}
+        SourceEditor ed=editor();if(ed==null){position.setText("");outline.refresh();updateControls();return;}
         int index=files.indexOfComponent(ed);files.setTitleAt(index,ed.name()+(ed.dirty?"  •":""));
         position.setText("Line "+ed.line()+"     /     UTF-8     /     Free Pascal");
-        List<String> names=new ArrayList<>(ed.symbols.keySet());
-        if(!names.equals(navigation)||outline.getItemCount()!=names.size()){
-            updating=true;outline.removeAllItems();names.forEach(outline::addItem);navigation.clear();navigation.addAll(names);updating=false;}
+        outline.refresh();
         updateControls();
     }
     void updateControls(){
@@ -292,7 +310,7 @@ public final class PascalStudio extends StudioTheme {
     void error(Exception e){JOptionPane.showMessageDialog(this,e.getMessage(),"Error",JOptionPane.ERROR_MESSAGE);}
     void chooseFolder(){JFileChooser chooser=new JFileChooser(folder.toFile());chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         if(chooser.showOpenDialog(this)==JFileChooser.APPROVE_OPTION){folder=chooser.getSelectedFile().toPath();reload();}}
-    void reload(){if(!folder.equals(profiles.folder))try{profiles.load(folder);}catch(IOException e){error(e);}project.setText(folder.getFileName()==null?folder.toString():folder.getFileName().toString());DefaultMutableTreeNode root=new DefaultMutableTreeNode(folder);
+    void reload(){if(!folder.equals(profiles.folder))try{profiles.load(folder);}catch(IOException e){error(e);}DefaultMutableTreeNode root=new DefaultMutableTreeNode(folder);
         populate(root);tree.setModel(new DefaultTreeModel(root));tree.expandRow(0);}
     void populate(DefaultMutableTreeNode node){if(!(node.getUserObject() instanceof Path dir)||!Files.isDirectory(dir))return;
         if(node.getChildCount()>0 && ((DefaultMutableTreeNode)node.getChildAt(0)).getUserObject() instanceof Path)return;
@@ -309,9 +327,7 @@ public final class PascalStudio extends StudioTheme {
         tools.setTitleAt(1,diagnostics.isEmpty()?"Problems":"Problems · "+diagnostics.size());
     }
     void openProblem(){Problem p=problemList.getSelectedValue();if(p!=null){open(p.file());if(editor()!=null&&p.file().equals(editor().path))editor().jump(p.line(),p.column());}}
-    void find(){SourceEditor ed=editor();if(ed==null)return;String query=JOptionPane.showInputDialog(this,"Find in "+ed.name(),ed.text.getSelectedText());
-        if(query==null||query.isEmpty())return;String s=ed.source().toLowerCase(Locale.ROOT);String q=query.toLowerCase(Locale.ROOT);
-        int i=s.indexOf(q,ed.text.getSelectionEnd());if(i<0)i=s.indexOf(q);if(i>=0){ed.text.requestFocusInWindow();ed.text.select(i,i+query.length());}else state.setText("No matches");}
+    void find(){if(editor()!=null)editor().search.open();}
     void quickOpen(){
         JDialog d=new JDialog(this,"Go to File",true);JTextField query=new JTextField();query.setBorder(pad(12,12));
         query.getAccessibleContext().setAccessibleName("File name");DefaultListModel<Path> model=new DefaultListModel<>();JList<Path> list=new JList<>(model);

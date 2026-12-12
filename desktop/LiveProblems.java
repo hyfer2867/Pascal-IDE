@@ -49,6 +49,7 @@ final class LiveProblems {
         }
         Path path = editor.path;
         String source = editor.source();
+        var style=indentProblems(path,source,SourceEditor.indentWidth);
         checking = true;
         new SwingWorker<List<PascalStudio.Problem>, Void>() {
             protected List<PascalStudio.Problem> doInBackground() throws Exception {
@@ -60,15 +61,40 @@ final class LiveProblems {
                 if (studio.session != null || studio.editor() != editor ||
                         !path.equals(editor.path) || !source.equals(editor.source())) return;
                 try {
-                    studio.showProblems(get());
+                    var combined=new ArrayList<>(get());
+                    combined.addAll(style);
+                    studio.showProblems(combined);
                 } catch (java.util.concurrent.ExecutionException exception) {
-                    studio.showProblems(List.of());
+                    studio.showProblems(style);
                     studio.tools.setTitleAt(1, "Problems · Check unavailable");
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
                 }
             }
         }.execute();
+    }
+
+    static List<PascalStudio.Problem> indentProblems(Path path,String source,int width){
+        var issues=new ArrayList<PascalStudio.Problem>();
+        StringBuilder clean=new StringBuilder(source);
+        var tokens=SourceEditor.TOKENS.matcher(source);
+        while(tokens.find())if(tokens.group(1)!=null||tokens.group(2)!=null)
+            for(int j=tokens.start();j<tokens.end();j++)if(clean.charAt(j)!='\n')clean.setCharAt(j,' ');
+        String[] lines=clean.toString().split("\n",-1);
+        String[] original=source.split("\n",-1);
+        int expected=-1;
+        for(int i=0;i<lines.length;i++){
+            if(lines[i].isBlank())continue;
+            String line=original[i];
+            int indent=line.length()-line.stripLeading().length();
+            String message=null;
+            if(line.substring(0,indent).contains("\t"))message="Use spaces for indentation";
+            else if(expected>=0&&indent!=expected&&!lines[i].stripLeading().matches("(?i)(end|until)\\b.*"))
+                message="Expected "+expected+" spaces for the block body, found "+indent;
+            if(message!=null)issues.add(new PascalStudio.Problem(path,i+1,1,"Note: Indentation — "+message));
+            expected=lines[i].strip().matches("(?i)(begin|repeat|try|.*\\bcase\\b.*\\bof|.*=\\s*(packed\\s+)?record)")?indent+width:-1;
+        }
+        return issues;
     }
 
     private static final Pattern SYNTAX = Pattern.compile(
